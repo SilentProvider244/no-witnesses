@@ -1,0 +1,30 @@
+# No Witnesses
+
+A silenced shot that nobody sees brings no wanted level, not even when it hits a police officer. For PengVIn, needs VISE.
+
+- **Nobody but your target sees you:** nothing happens.
+- **Someone sees you:** the game decides as always. If you silence every witness before the report goes out, it stays quiet.
+- **You shoot loudly:** stars as always.
+
+Walls count, and so does which way people are looking. A target that survives is a witness too. The mod is off in missions, cutscenes and vehicles, and it never touches stars you already had.
+
+Not in this version: police finding a body and searching the area.
+
+> **This mod is designed to work on a NON-OFFICIAL port of GTA VI on PC.**
+> It may be unstable or not work properly.
+>
+> This mod contains no files belonging to Rockstar Games, no port or files required for a port, and no bypassing of anti-piracy protections.
+
+## Settings
+
+Under **Mods > No Witnesses**: on or off, how far officers see (50 m, other people 70% of that), and a detailed log.
+
+## Build
+
+    ./build.sh
+
+You need Rust. Copy `dist/no-witnesses` into PengVIn's `mods` folder and switch the mod on. `tests/run.sh` plays the rules through in a made-up world.
+
+## Licence
+
+GPL-3.0-or-later, see [LICENSE](LICENSE). `crates/pengvin-mod` is PengVIn's mod SDK (GPL-3.0-or-later), `crates/vise-bridge` belongs to VISE ([MIT](LICENSE-VISE.txt)). Not affiliated with or endorsed by Rockstar Games or Take-Two Interactive.

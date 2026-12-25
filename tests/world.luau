@@ -1,0 +1,92 @@
+-- A made-up world with the game's rules as read from its code: a dying officer brings stars at once
+-- unless the switch is set, other people report after a few seconds.
+local W = {}
+local function H(n) return string.rep("\0", 15) .. string.char(n) end
+local tick_fn, config_fn, unload_fn
+local function fresh()
+	W.t, W.wanted, W.peds, W.sets, W.log, W.hidden, W.order = 0, 0, {}, {}, {}, {}, {}
+	W.mission, W.vehicle, W.silenced, W.firing, W.aim, W.insist, W.discards, W.clears, W.reports = false, false, true, false, nil, false, 0, 0, {}
+	W.me = H(1)
+end
+fresh()
+local function add(n, x, y, face, cop)
+	local h = H(n)
+	W.peds[h] = { h = h, x = x, y = y, fx = math.cos(face), fy = math.sin(face), cop = cop, dead = false, los = true, script = false }
+	table.insert(W.order, h)
+	return W.peds[h]
+end
+local N = {}
+N["PLAYER::PLAYER_PED_ID"] = function() return W.me end
+N["VISE::_IS_MISSION_ACTIVE"] = function() return W.mission end
+N["ANIMSCENE::_IS_CUTSCENE_PLAYING"] = function() return false end
+N["PED::IS_PED_IN_ANY_VEHICLE"] = function(_, a, b, c) assert(a ~= nil and b ~= nil and c ~= nil) return W.vehicle end
+N["ENTITY::IS_ENTITY_DEAD"] = function(h) return W.peds[h] ~= nil and W.peds[h].dead end
+N["PED::IS_PED_INCAPACITATED"] = function() return false end
+N["ENTITY::DOES_ENTITY_EXIST"] = function(h) return W.peds[h] ~= nil end
+N["ENTITY::GET_ENTITY_COORDS"] = function(h) if h == W.me then return 0, 0, 0 end local p = W.peds[h] return p.x, p.y, 0 end
+N["ENTITY::GET_ENTITY_FORWARD_VECTOR"] = function(h) local p = W.peds[h] return p.fx, p.fy, 0 end
+N["PED::IS_PED_HUMAN"] = function() return true end
+N["PED::_IS_PED_A_COP"] = function(h) return W.peds[h].cop end
+N["ENTITY::IS_ENTITY_A_MISSION_ENTITY"] = function(h) return W.peds[h].script end
+N["ENTITY::HAS_ENTITY_CLEAR_LOS_TO_ENTITY"] = function(h) return W.peds[h].los end
+N["PLAYER::_GET_PARTNER_PED"] = function() return W.partner or string.rep("\0", 16) end
+N["WEAPON::_IS_PED_CURRENT_WEAPON_SILENCED"] = function() return W.silenced end
+N["PED::IS_PED_SHOOTING"] = function() return W.firing end
+N["PLAYER::GET_ENTITY_PLAYER_IS_FREE_AIMING_AT"] = function(_, b) if W.aim then buffer.writestring(b, 0, W.aim) return true end return false end
+N["PED::GET_CURRENT_TARGET_FOR_PED"] = function() return W.aim or string.rep("\0", 16) end
+N["PLAYER::GET_PLAYER_WANTED_LEVEL"] = function() return W.wanted end
+N["PLAYER::CLEAR_PLAYER_WANTED_LEVEL"] = function() W.wanted = 0 W.clears += 1 end
+N["LAW::_DISCARD_CRIMES_OF_PED"] = function() W.discards += 1 W.reports = {} end
+N["LAW::_SUPPRESS_WITNESSES_FOR_PED"] = function(h, on) W.hidden[h] = on or nil end
+N["ITEMSETS::CREATE_ITEMSET"] = function() W.open = (W.open or 0) + 1 table.insert(W.sets, {}) return #W.sets end
+N["ITEMSETS::DESTROY_ITEMSET"] = function() W.open -= 1 end
+N["ENTITY::_GET_ENTITIES_NEAR_POINT"] = function(x, y, _, r, set)
+	for _, h in W.order do local p = W.peds[h] if p and (p.x - x) ^ 2 + (p.y - y) ^ 2 <= r * r then table.insert(W.sets[set], h) end end
+	return #W.sets[set]
+end
+N["ITEMSETS::GET_ITEMSET_SIZE"] = function(s) return #W.sets[s] end
+N["ITEMSETS::GET_INDEXED_ITEM_IN_ITEMSET"] = function(i, s) W.item = W.sets[s] return i + 1 end
+N["MISC::_GET_PED_FROM_INDEXED_ITEM"] = function(i) return W.item[i] end
+
+vise = {
+	log = function(s) table.insert(W.log, s) end,
+	on_tick = function(f) tick_fn = f end,
+	on_unload = function(f) unload_fn = f end,
+	events = { on = function(_, f) config_fn = f end },
+	native = {
+		available = function() return true end,
+		handle_valid = function(h) return type(h) == "string" and #h == 16 and h ~= string.rep("\0", 16) end,
+		call = function(name, _, ...) local f = N[name] if not f then error("unknown command " .. name) end return f(...) end,
+	},
+}
+local function run(sec)
+	for _ = 1, math.ceil(sec / 0.02) do
+		W.t += 0.02
+		for i = #W.reports, 1, -1 do
+			local r = W.reports[i]
+			if r.by.dead then table.remove(W.reports, i) elseif W.t >= r.at then W.wanted = math.max(W.wanted, 1) table.remove(W.reports, i) end
+		end
+		tick_fn(0.02)
+		if W.insist and W.insist_until and W.t < W.insist_until then W.wanted = 2 end
+	end
+end
+-- One shot at a ped; the hit lands while the weapon is still firing.
+local function shoot(p, deadly)
+	W.aim = p.h
+	run(0.4)
+	W.firing = true
+	if deadly ~= false then p.dead = true end
+	local hidden = W.hidden[W.me]
+	if p.cop and not hidden then W.wanted = 2 end
+	if W.insist then W.insist_until = W.t + 0.5 end
+	for _, h in W.order do
+		local o = W.peds[h]
+		if o and o ~= p and not o.dead and o.los and not hidden and (o.fx * -o.x + o.fy * -o.y) > 0 then
+			if o.cop then W.wanted = 2 else table.insert(W.reports, { by = o, at = W.t + 6 }) end
+		end
+	end
+	run(0.1)
+	W.firing = false
+	W.aim = nil
+end
+local TO_ME, AWAY = math.pi, 0 -- people stand at +x
