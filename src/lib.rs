@@ -83,7 +83,7 @@ impl NativeMod for NoWitnesses {
         if let Some(id) = cfg.register_bool(
             "enabled",
             "No Witnesses",
-            "Silenced shots that nobody sees bring no wanted level.",
+            "Quiet kills that nobody sees bring no wanted level: silenced weapon, knife or hands.",
             true,
             Some(on_enabled),
             user,

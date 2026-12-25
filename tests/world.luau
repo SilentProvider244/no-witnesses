@@ -7,6 +7,7 @@ local function fresh()
 	W.t, W.wanted, W.peds, W.sets, W.log, W.hidden, W.order = 0, 0, {}, {}, {}, {}, {}
 	W.mission, W.vehicle, W.silenced, W.firing, W.aim, W.insist, W.discards, W.clears, W.reports = false, false, true, false, nil, false, 0, 0, {}
 	W.me = H(1)
+	W.grab, W.stab, W.foe, W.punch, W.blade, W.gun = nil, nil, nil, false, false, false
 end
 fresh()
 local function add(n, x, y, face, cop)
@@ -33,6 +34,15 @@ N["PLAYER::_GET_PARTNER_PED"] = function() return W.partner or string.rep("\0", 
 N["WEAPON::_IS_PED_CURRENT_WEAPON_SILENCED"] = function() return W.silenced end
 N["PED::IS_PED_SHOOTING"] = function() return W.firing end
 N["PLAYER::GET_ENTITY_PLAYER_IS_FREE_AIMING_AT"] = function(_, b) if W.aim then buffer.writestring(b, 0, W.aim) return true end return false end
+N["PED::GET_PED_IS_GRAPPLING"] = function() return W.grab ~= nil end
+N["PED::_GET_PED_GRAPPLER"] = function(h) return if W.grab == h then W.me else string.rep("\0", 16) end
+N["PED::GET_PED_IS_BEING_GRAPPLED"] = function(h) return W.grab == h end
+N["PED::IS_PED_BEING_STEALTH_KILLED"] = function(h) return W.stab == h end
+N["PED::GET_MELEE_TARGET_FOR_PED"] = function() return W.foe or string.rep("\0", 16) end
+N["PED::IS_PED_PERFORMING_MELEE_ACTION"] = function(_, a, b) assert(a == 1 and b == 0) return W.punch == true end
+N["WEAPON::GET_CURRENT_PED_WEAPON"] = function(_, b) buffer.writeu32(b, 0, if W.blade then 7 else 5) return true end
+N["WEAPON::IS_PED_ARMED"] = function(_, f) assert(f == 4) return W.gun == true end
+N["WEAPON::IS_WEAPON_MELEE_WEAPON"] = function(w) return w == 7 end
 N["PED::GET_CURRENT_TARGET_FOR_PED"] = function() return W.aim or string.rep("\0", 16) end
 N["PLAYER::GET_PLAYER_WANTED_LEVEL"] = function() return W.wanted end
 N["PLAYER::CLEAR_PLAYER_WANTED_LEVEL"] = function() W.wanted = 0 W.clears += 1 end
@@ -88,5 +98,24 @@ local function shoot(p, deadly)
 	run(0.1)
 	W.firing = false
 	W.aim = nil
+end
+-- An attack by hand: near the target, the attack for some seconds, then it is down.
+local function crime(p)
+	local hidden = W.hidden[W.me]
+	if p.cop and p.dead and not hidden then W.wanted = 2 end
+	for _, h in W.order do
+		local o = W.peds[h]
+		if o and o ~= p and not o.dead and o.los and not hidden and (o.fx * -o.x + o.fy * -o.y) > 0 then
+			if o.cop then W.wanted = 2 else table.insert(W.reports, { by = o, at = W.t + 6 }) end
+		end
+	end
+end
+local function melee_kill(p, how, sec)
+	W.silenced = false
+	if how ~= "grab" then W.foe = p.h end
+	run(0.4)
+	if how == "grab" then W.grab = p.h elseif how == "stab" then W.stab = p.h else W.punch = true end
+	run(sec) p.dead = true crime(p) run(0.1)
+	W.grab, W.stab, W.foe, W.punch = nil, nil, nil, false
 end
 local TO_ME, AWAY = math.pi, 0 -- people stand at +x

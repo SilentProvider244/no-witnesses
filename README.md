@@ -1,12 +1,12 @@
 # No Witnesses
 
-A silenced shot that nobody sees brings no wanted level, not even when it hits a police officer. For PengVIn, needs VISE.
+A quiet kill that nobody sees brings no wanted level, not even when it is a police officer. Quiet means a silenced weapon, a knife (also thrown), your hands or a grab from behind. For PengVIn, needs VISE.
 
 - **Nobody but your target sees you:** nothing happens.
 - **Someone sees you:** the game decides as always. If you silence every witness before the report goes out, it stays quiet.
 - **You shoot loudly:** stars as always.
 
-Walls count, and so does which way people are looking. A target that survives is a witness too. The mod is off in missions, cutscenes and vehicles, and it never touches stars you already had.
+Walls count, and so does which way people are looking. A target that survives is a witness too, and so is one you fight openly. The mod is off in missions, cutscenes and vehicles, and it never touches stars you already had.
 
 Not in this version: police finding a body and searching the area.
 
