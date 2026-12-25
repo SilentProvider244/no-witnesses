@@ -1,8 +1,8 @@
 --!strict
--- No Witnesses 0.1.0, burhan522, GPL-3.0-or-later.
+-- No Witnesses 0.2.0, burhan522, GPL-3.0-or-later.
 -- The game already lets people report what they saw. What it lacks is the case where nobody did: a
--- silenced shot at an officer brings stars at once. While you hold a silenced weapon and nobody but
--- your target sees you, this script takes you out of the game's own witness check. As soon as
+-- silent kill of an officer brings stars at once. While you hold a silenced weapon or go for someone
+-- with your hands or a blade, and nobody but your target sees you, this script takes you out of the game's own witness check. As soon as
 -- someone does see you, it steps aside and the game decides as always.
 
 local LOG = "[NoWitnesses] "
@@ -12,6 +12,8 @@ local WINDOW = 3.0 -- a silenced shot counts as "just now" for this long
 local LOUD = 60.0 -- after a loud shot nothing is taken back for this long
 local WITNESS_TIME = 60.0 -- how long a witness can still be silenced before the report
 local TARGET_TIME = 1.5 -- a target that survives longer than this is a witness too
+local MELEE_TIME = 4.0 -- the same for an attack by hand or blade, which takes longer
+local REACH = 3.5 -- how close a melee target has to be
 local AHEAD = 0.17 -- cosine of 80 degrees: how far to the side people notice you
 local ZERO = string.rep("\0", 16)
 
@@ -28,6 +30,9 @@ local seers: { string } = {} -- everyone but the target who sees you, from the l
 local aimed: string? = nil
 local aimed_until = 0.0
 local hit_first: { [string]: number } = {} -- target -> time of the first silenced shot at it
+local by_hand: { [string]: boolean } = {} -- targets attacked by hand or blade
+local victim: string? = nil -- who you are fighting right now
+local victim_until = 0.0
 local quiet_at = -1000.0
 local quiet_open = false -- a clean shot whose traces are still to be removed
 local loud_at = -1000.0
@@ -39,6 +44,7 @@ local cleared = 0
 local clear_at = -1000.0
 local warned: { [string]: boolean } = {}
 local target_buf = buffer.create(16)
+local weapon_buf = buffer.create(16)
 
 local function say(text: string)
     vise.log(string.format("%s[%.1f] %s", LOG, clock, text))
@@ -96,6 +102,8 @@ local function reset()
     forget_shot()
     witnesses = {}
     hit_first = {}
+    by_hand = {}
+    victim = nil
     seers = {}
     aimed = nil
 end
@@ -161,6 +169,18 @@ local function sees(ped: string, player: string, x: number, y: number, z: number
     return yes("ENTITY::HAS_ENTITY_CLEAR_LOS_TO_ENTITY", "h,h,b,b->b", ped, player, true, false)
 end
 
+-- Held from behind or in the middle of a stealth kill: in no position to call anyone.
+local function held(ped: string): boolean
+    return yes("PED::GET_PED_IS_BEING_GRAPPLED", "h->b", ped) or yes("PED::IS_PED_BEING_STEALTH_KILLED", "h->b", ped)
+end
+
+local function add_witness(ped: string)
+    witness_until = clock + WITNESS_TIME
+    if table.find(witnesses, ped) == nil then
+        table.insert(witnesses, ped)
+    end
+end
+
 local function look(player: string)
     local out: { string } = {}
     local ok, x, y, z = call("ENTITY::GET_ENTITY_COORDS", "h,b->v3", player, true)
@@ -169,9 +189,15 @@ local function look(player: string)
         for _, ped in near(x, y, z, settings.sight) do
             if ped ~= player and not (okp and ped == partner) then
                 local first = hit_first[ped]
-                local target = if first ~= nil then clock - first < TARGET_TIME else ped == aimed
+                local target = ped == aimed
+                if first ~= nil then
+                    target = clock - first < (if by_hand[ped] then MELEE_TIME else TARGET_TIME) or held(ped)
+                end
                 if not target and sees(ped, player, x, y, z) then
                     table.insert(out, ped)
+                    if first ~= nil and wanted_before == 0 then
+                        add_witness(ped) -- your target lived to tell
+                    end
                 end
             end
         end
@@ -180,8 +206,45 @@ local function look(player: string)
     for ped, first in hit_first do
         if clock - first > WITNESS_TIME then
             hit_first[ped] = nil
+            by_hand[ped] = nil
         end
     end
+end
+
+-- Who you are going for by hand or blade, if anyone, and whether the attack is under way.
+local function melee(player: string): (string?, boolean)
+    local ok, x, y, z = call("ENTITY::GET_ENTITY_COORDS", "h,b->v3", player, true)
+    if not ok or type(x) ~= "number" then
+        return nil, false
+    end
+    local grabbing = yes("PED::GET_PED_IS_GRAPPLING", "h->b", player)
+    local okt, foe = call("PED::GET_MELEE_TARGET_FOR_PED", "h->h", player)
+    if grabbing and not (okt and valid(foe)) then
+        for _, ped in near(x, y, z, REACH) do
+            local okg, by = call("PED::_GET_PED_GRAPPLER", "h->h", ped)
+            if okg and by == player then
+                okt, foe = true, ped
+                break
+            end
+        end
+    end
+    if not okt or not valid(foe) or foe == player then
+        return nil, false
+    end
+    local okf, fx, fy, fz = call("ENTITY::GET_ENTITY_COORDS", "h,b->v3", foe, true)
+    if not okf or type(fx) ~= "number" or math.sqrt((fx - x) ^ 2 + (fy - y) ^ 2 + (fz - z) ^ 2) > REACH then
+        return nil, false
+    end
+    return foe, grabbing
+        or yes("PED::IS_PED_PERFORMING_MELEE_ACTION", "h,i32,i32->b", player, 1, 0)
+        or yes("PED::IS_PED_BEING_STEALTH_KILLED", "h->b", foe)
+end
+
+-- A thrown knife "fires" too, but makes no more noise than a silenced weapon.
+local function blade(player: string): boolean
+    buffer.fill(weapon_buf, 0, 0)
+    return yes("WEAPON::GET_CURRENT_PED_WEAPON", "h,buf,i32,b->b", player, weapon_buf, 0, false)
+        and yes("WEAPON::IS_WEAPON_MELEE_WEAPON", "u32->b", buffer.readu32(weapon_buf, 0))
 end
 
 local function sample_target(player: string, firing: boolean)
@@ -209,8 +272,8 @@ local function discard(player: string, why: string)
     say(why)
 end
 
-local function shot(player: string, silenced: boolean)
-    if not silenced then
+local function act(player: string, quiet: boolean)
+    if not quiet then
         loud_at = clock
         forget_shot()
         witnesses = {}
@@ -228,16 +291,13 @@ local function shot(player: string, silenced: boolean)
     if #seers == 0 then
         quiet_at = clock
         quiet_open = true
-        detail("silenced shot, nobody saw it")
+        detail("quiet attack, nobody saw it")
     else
         forget_shot()
-        witness_until = clock + WITNESS_TIME
         for _, ped in seers do
-            if table.find(witnesses, ped) == nil then
-                table.insert(witnesses, ped)
-            end
+            add_witness(ped)
         end
-        say(string.format("silenced shot, seen by %d, the game decides", #seers))
+        say(string.format("quiet attack, seen by %d, the game decides", #seers))
     end
 end
 
@@ -304,7 +364,11 @@ local function tick(dt: number)
     local silenced = yes("WEAPON::_IS_PED_CURRENT_WEAPON_SILENCED", "h->b", ped)
     local firing = yes("PED::IS_PED_SHOOTING", "h->b", ped)
     local recent = clock - quiet_at < WINDOW
-    if not silenced and not firing and not recent and not quiet_open and #witnesses == 0 then
+    local foe, striking = melee(ped)
+    if foe ~= nil and not striking and foe ~= victim and not silenced and yes("WEAPON::IS_PED_ARMED", "h,i32->b", ped, 4) then
+        foe = nil -- standing close with a loud gun is not a quiet attack
+    end
+    if not silenced and not firing and not recent and not quiet_open and #witnesses == 0 and foe == nil and victim == nil then
         cover(nil)
         was_shooting = false
         wanted_before = -1 -- read again when it matters
@@ -318,8 +382,36 @@ local function tick(dt: number)
     end
 
     sample_target(ped, firing)
+    local acted = false
     if firing and not was_shooting then
-        shot(ped, silenced)
+        act(ped, silenced or blade(ped))
+        acted = true
+    end
+    if foe ~= nil and foe ~= victim and not down(foe) then
+        if aimed == nil then
+            aimed, aimed_until = foe, clock + 0.3
+        end
+        if striking then
+            victim = foe
+            by_hand[foe] = true
+            hit_first[foe] = clock
+            act(ped, true)
+            acted = true
+        end
+    end
+    if victim ~= nil then
+        if striking and foe == victim then
+            victim_until = clock + 5.0
+        end
+        if not valid(victim) or not yes("ENTITY::DOES_ENTITY_EXIST", "h->b", victim) or clock > victim_until then
+            victim = nil
+        elseif down(victim) then
+            victim = nil
+            act(ped, true)
+            acted = true
+        end
+    end
+    if acted then
         recent = clock - quiet_at < WINDOW
         next_scan = clock + SCAN
     elseif clock >= next_scan then
@@ -358,10 +450,10 @@ local function tick(dt: number)
     if quiet_open and not recent then
         quiet_open = false
         if #seers == 0 and clock - loud_at > LOUD then
-            discard(ped, "silenced shot without a witness, forgotten")
+            discard(ped, "quiet attack without a witness, forgotten")
         end
     end
-    local hide = (silenced or clock - quiet_at < WINDOW) and #seers == 0 and clock - loud_at > WINDOW
+    local hide = (silenced or foe ~= nil or victim ~= nil or clock - quiet_at < WINDOW) and #seers == 0 and clock - loud_at > WINDOW
     cover(if hide then ped else nil)
 end
 
@@ -385,4 +477,4 @@ if type(events) == "table" and type(events.on) == "function" then
         end
     end)
 end
-say("0.1.0 ready")
+say("0.2.0 ready")

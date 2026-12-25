@@ -1,7 +1,7 @@
 name = "No Witnesses"
-version = "0.1.0"
+version = "0.2.0"
 author = "burhan522"
-description = "Silenced shots that nobody sees bring no wanted level, police officers included. If someone sees you, everything works as usual."
+description = "Quiet kills that nobody sees bring no wanted level, police officers included: silenced weapon, knife, hands or a grab from behind. If someone sees you, everything works as usual."
 library = "libno_witnesses.so"
 requires = ["vise"]
 enabled = false
