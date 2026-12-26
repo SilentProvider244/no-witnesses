@@ -46,6 +46,8 @@ N["WEAPON::IS_WEAPON_MELEE_WEAPON"] = function(w) return w == 7 end
 N["PED::GET_CURRENT_TARGET_FOR_PED"] = function() return W.aim or string.rep("\0", 16) end
 N["PLAYER::GET_PLAYER_WANTED_LEVEL"] = function() return W.wanted end
 N["PLAYER::CLEAR_PLAYER_WANTED_LEVEL"] = function() W.wanted = 0 W.clears += 1 end
+N["PED::IS_PED_IN_COMBAT"] = function(h, t) assert(t == W.me) return W.peds[h].fights == true end
+N["PLAYER::SET_PLAYER_WANTED_LEVEL"] = function(_, n) W.wanted = math.min(n, W.cap or 5) W.set = (W.set or 0) + 1 end
 N["LAW::_DISCARD_CRIMES_OF_PED"] = function() W.discards += 1 W.reports = {} end
 N["LAW::_SUPPRESS_WITNESSES_FOR_PED"] = function(h, on) W.hidden[h] = on or nil end
 N["ITEMSETS::CREATE_ITEMSET"] = function() W.open = (W.open or 0) + 1 table.insert(W.sets, {}) return #W.sets end

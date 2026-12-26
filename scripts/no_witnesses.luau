@@ -1,5 +1,5 @@
 --!strict
--- No Witnesses 0.2.0, burhan522, GPL-3.0-or-later.
+-- No Witnesses 0.2.1, burhan522, GPL-3.0-or-later.
 -- The game already lets people report what they saw. What it lacks is the case where nobody did: a
 -- silent kill of an officer brings stars at once. While you hold a silenced weapon or go for someone
 -- with your hands or a blade, and nobody but your target sees you, this script takes you out of the game's own witness check. As soon as
@@ -13,6 +13,9 @@ local LOUD = 60.0 -- after a loud shot nothing is taken back for this long
 local WITNESS_TIME = 60.0 -- how long a witness can still be silenced before the report
 local TARGET_TIME = 1.5 -- a target that survives longer than this is a witness too
 local MELEE_TIME = 4.0 -- the same for an attack by hand or blade, which takes longer
+local AFTER = 20.0 -- how long after an attack officers who turn on you are looked for
+local REPORT = 6.0 -- an officer who fights you this long has called it in
+local REPORT_STARS = 2
 local REACH = 3.5 -- how close a melee target has to be
 local AHEAD = 0.17 -- cosine of 80 degrees: how far to the side people notice you
 local ZERO = string.rep("\0", 16)
@@ -40,6 +43,10 @@ local wanted_before = 0
 local witnesses: { string } = {}
 local witness_until = -1000.0
 local was_shooting = false
+local attack_at = -1000.0 -- your last quiet attack
+local alarm: { [string]: number } = {} -- officers fighting you after it -> since when
+local report_at = -1000.0
+local report_tries = 0
 local cleared = 0
 local clear_at = -1000.0
 local warned: { [string]: boolean } = {}
@@ -101,6 +108,8 @@ local function reset()
     cover(nil)
     forget_shot()
     witnesses = {}
+    alarm = {}
+    attack_at = -1000.0
     hit_first = {}
     by_hand = {}
     victim = nil
@@ -190,6 +199,64 @@ local function tell_seen(target: string?)
     end
 end
 
+-- An officer who fights you knows about you, wherever he looks and even if he is your target.
+local function check_alarm(ped: string, player: string)
+    if alarm[ped] ~= nil or wanted_before > 0 or clock - attack_at > AFTER then
+        return
+    end
+    if yes("PED::_IS_PED_A_COP", "h->b", ped) and yes("PED::IS_PED_IN_COMBAT", "h,h->b", ped, player) and not down(ped) and not held(ped) then
+        alarm[ped] = clock
+        report_tries = 0
+        add_witness(ped)
+        tell_seen(ped)
+        say("an officer is on to you")
+    end
+end
+-- Whether such an officer is still up, other than the one you are dealing with right now.
+local function alarmed(): boolean
+    for ped in alarm do
+        local first = hit_first[ped]
+        if ped ~= aimed and not (first ~= nil and clock - first < (if by_hand[ped] then MELEE_TIME else TARGET_TIME)) then
+            return true
+        end
+    end
+    return false
+end
+local function witness_up(): boolean
+    for _, ped in witnesses do
+        if ped ~= aimed and valid(ped) and hit_first[ped] == nil and not down(ped) then
+            return true
+        end
+    end
+    return false
+end
+-- He calls it in unless you stop him in time, also when you have run off by then.
+local function check_report(player: string, wanted: number)
+    for ped, since in alarm do
+        if not valid(ped) or not yes("ENTITY::DOES_ENTITY_EXIST", "h->b", ped) or down(ped) then
+            alarm[ped] = nil
+        elseif held(ped) then
+            alarm[ped] = clock
+        elseif wanted == 0 and clock - since > REPORT and clock - report_at > 1.0 then
+            if report_tries >= 5 then
+                alarm[ped] = nil
+                attack_at = -1000.0
+                say("the report brought no stars")
+                continue
+            end
+            report_at = clock
+            report_tries += 1
+            forget_shot()
+            witnesses = {}
+            cover(nil)
+            if report_tries == 1 then
+                say("an officer got away with the report")
+            end
+            call("PLAYER::SET_PLAYER_WANTED_LEVEL", "h,i32->", player, REPORT_STARS)
+        end
+    end
+end
+
 local function look(player: string)
     local out: { string } = {}
     local ok, x, y, z = call("ENTITY::GET_ENTITY_COORDS", "h,b->v3", player, true)
@@ -197,6 +264,7 @@ local function look(player: string)
         local okp, partner = call("PLAYER::_GET_PARTNER_PED", "->h")
         for _, ped in near(x, y, z, settings.sight) do
             if ped ~= player and not (okp and ped == partner) then
+                check_alarm(ped, player)
                 local first = hit_first[ped]
                 local target = ped == aimed
                 if first ~= nil then
@@ -289,6 +357,8 @@ local function act(player: string, quiet: boolean)
         loud_at = clock
         forget_shot()
         witnesses = {}
+        alarm = {}
+        attack_at = -1000.0
         cover(nil)
         detail("loud shot, the game decides")
         return
@@ -296,6 +366,7 @@ local function act(player: string, quiet: boolean)
     if aimed ~= nil and hit_first[aimed] == nil then
         hit_first[aimed] = clock
     end
+    attack_at = clock
     look(player)
     if wanted_before > 0 then
         return
@@ -333,7 +404,7 @@ local function check_witnesses(player: string, wanted: number)
             return
         end
     end
-    if #seers == 0 and clock - loud_at > LOUD then
+    if #seers == 0 and not alarmed() and clock - loud_at > LOUD then
         witnesses = {}
         quiet_at = clock
         quiet_open = true
@@ -381,7 +452,7 @@ local function tick(dt: number)
     if foe ~= nil and not striking and foe ~= victim and not silenced and yes("WEAPON::IS_PED_ARMED", "h,i32->b", ped, 4) then
         foe = nil -- standing close with a loud gun is not a quiet attack
     end
-    if not silenced and not firing and not recent and not quiet_open and #witnesses == 0 and foe == nil and victim == nil then
+    if not silenced and not firing and not recent and not quiet_open and #witnesses == 0 and foe == nil and victim == nil and next(alarm) == nil and clock - attack_at > AFTER then
         cover(nil)
         was_shooting = false
         wanted_before = -1 -- read again when it matters
@@ -395,6 +466,9 @@ local function tick(dt: number)
     end
 
     sample_target(ped, firing)
+    if next(alarm) ~= nil then
+        check_report(ped, wanted)
+    end
     local acted = false
     if firing and not was_shooting then
         act(ped, silenced or blade(ped))
@@ -434,7 +508,7 @@ local function tick(dt: number)
     was_shooting = firing
 
     -- Stars out of nowhere: none before the shot, a clean shot just now, still nobody in sight.
-    if wanted > 0 and wanted_before == 0 and recent and #seers == 0 and clock - loud_at > LOUD then
+    if wanted > 0 and wanted_before == 0 and recent and #seers == 0 and next(alarm) == nil and clock - loud_at > LOUD then
         if clock - clear_at >= 0.2 then
             clear_at = clock
             cleared += 1
@@ -455,6 +529,8 @@ local function tick(dt: number)
     if wanted > 0 then
         forget_shot()
         witnesses = {}
+        alarm = {}
+        attack_at = -1000.0
         cover(nil)
         return
     end
@@ -462,11 +538,11 @@ local function tick(dt: number)
     check_witnesses(ped, wanted)
     if quiet_open and not recent then
         quiet_open = false
-        if #seers == 0 and clock - loud_at > LOUD then
+        if #seers == 0 and next(alarm) == nil and clock - loud_at > LOUD then
             discard(ped, "quiet attack without a witness, forgotten")
         end
     end
-    local hide = (silenced or foe ~= nil or victim ~= nil or clock - quiet_at < WINDOW) and #seers == 0 and clock - loud_at > WINDOW
+    local hide = (silenced or foe ~= nil or victim ~= nil or clock - quiet_at < WINDOW) and #seers == 0 and not alarmed() and not witness_up() and clock - loud_at > WINDOW
     cover(if hide then ped else nil)
 end
 
@@ -490,4 +566,4 @@ if type(events) == "table" and type(events.on) == "function" then
         end
     end)
 end
-say("0.2.0 ready")
+say("0.2.1 ready")
