@@ -17,6 +17,7 @@ struct NoWitnesses {
     enabled: AtomicBool,
     sight: AtomicI64,
     bodies: AtomicBool,
+    cameras: AtomicBool,
     log: AtomicBool,
     since_ms: AtomicU64,
 }
@@ -27,6 +28,7 @@ impl NoWitnesses {
             self.enabled.load(Relaxed),
             self.sight.load(Relaxed),
             self.bodies.load(Relaxed),
+            self.cameras.load(Relaxed),
             self.log.load(Relaxed),
         );
         let _ = self
@@ -36,9 +38,9 @@ impl NoWitnesses {
     }
 }
 
-fn payload(enabled: bool, sight: i64, bodies: bool, log: bool) -> String {
+fn payload(enabled: bool, sight: i64, bodies: bool, cameras: bool, log: bool) -> String {
     format!(
-        r#"{{"name":"no_witnesses:config","payload":{{"enabled":{enabled},"sight":{sight},"bodies":{bodies},"log":{log}}}}}"#
+        r#"{{"name":"no_witnesses:config","payload":{{"enabled":{enabled},"sight":{sight},"bodies":{bodies},"cameras":{cameras},"log":{log}}}}}"#
     )
 }
 
@@ -66,6 +68,10 @@ unsafe extern "C" fn on_bodies(user: usize, _: ConfigId, v: bool) {
     // SAFETY: registered with the address of the mod.
     unsafe { with(user, |m| m.bodies.store(v, Relaxed)) }
 }
+unsafe extern "C" fn on_cameras(user: usize, _: ConfigId, v: bool) {
+    // SAFETY: registered with the address of the mod.
+    unsafe { with(user, |m| m.cameras.store(v, Relaxed)) }
+}
 unsafe extern "C" fn on_log(user: usize, _: ConfigId, v: bool) {
     // SAFETY: registered with the address of the mod.
     unsafe { with(user, |m| m.log.store(v, Relaxed)) }
@@ -79,6 +85,7 @@ impl NativeMod for NoWitnesses {
             enabled: AtomicBool::new(true),
             sight: AtomicI64::new(50),
             bodies: AtomicBool::new(true),
+            cameras: AtomicBool::new(true),
             log: AtomicBool::new(false),
             since_ms: AtomicU64::new(RESEND_MS),
         })
@@ -121,6 +128,16 @@ impl NativeMod for NoWitnesses {
             self.bodies.store(cfg.get_bool(id), Relaxed);
         }
         if let Some(id) = cfg.register_bool(
+            "cameras",
+            "Cameras count",
+            "A working security camera that sees you is a witness. Shoot it first to stay unknown.",
+            true,
+            Some(on_cameras),
+            user,
+        ) {
+            self.cameras.store(cfg.get_bool(id), Relaxed);
+        }
+        if let Some(id) = cfg.register_bool(
             "log",
             "Detailed log",
             "Writes every decision to vise.log.",
@@ -157,8 +174,8 @@ mod tests {
     #[test]
     fn payload_is_valid_json() {
         assert_eq!(
-            super::payload(true, 50, true, false),
-            r#"{"name":"no_witnesses:config","payload":{"enabled":true,"sight":50,"bodies":true,"log":false}}"#
+            super::payload(true, 50, true, true, false),
+            r#"{"name":"no_witnesses:config","payload":{"enabled":true,"sight":50,"bodies":true,"cameras":true,"log":false}}"#
         );
     }
 }

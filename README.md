@@ -6,11 +6,12 @@ A quiet kill that nobody sees brings no wanted level, not even when it is a poli
 - **Someone sees you:** the game decides as always. If you silence every witness before the report goes out, it stays quiet.
 - **An officer fights back:** he calls it in after about six seconds, also when you have run off by then. Stop him in time and it stays quiet.
 - **An officer finds a body:** he calls it in after about six seconds, and officers nearby search the place for a minute and a half. They do not know it was you: stay away and nothing happens. Being seen there with a gun out, or right next to the body, brings stars. Stop the finder in time and it stays quiet.
+- **A security camera sees you:** the game decides as always, and breaking the camera afterwards does not help. Shoot it before and it counts for nothing.
 - **You shoot loudly:** stars as always.
 
 Walls count, and so does which way people are looking. A target that survives is a witness too, and so is one you fight openly. The mod is off in missions, cutscenes and vehicles, and it never touches stars you already had.
 
-Security cameras are not covered: the mod only looks at people, so a camera that recorded you can still bring stars.
+Cameras are recognised by their model, up to 30 m away and with a clear line to you, whichever way they point.
 
 > **This mod is designed to work on a NON-OFFICIAL port of GTA VI on PC.**
 > It may be unstable or not work properly.
@@ -23,7 +24,7 @@ Download the zip from [Releases](https://github.com/burhan522/no-witnesses/relea
 
 ## Settings
 
-Under **Mods > No Witnesses**: on or off, how far officers see (50 m, other people 70% of that), whether officers find bodies, and a detailed log.
+Under **Mods > No Witnesses**: on or off, how far officers see (50 m, other people 70% of that), whether officers find bodies, whether cameras count, and a detailed log.
 
 ## Build
 

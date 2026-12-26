@@ -1,12 +1,19 @@
 --!strict
--- No Witnesses 0.3.0, burhan522, GPL-3.0-or-later.
+-- No Witnesses 0.3.1, burhan522, GPL-3.0-or-later.
 -- The game already lets people report what they saw. What it lacks is the case where nobody did: a
 -- silent kill of an officer brings stars at once. While you hold a silenced weapon or go for someone
 -- with your hands or a blade, and nobody but your target sees you, this script takes you out of the game's own witness check. As soon as
 -- someone does see you, it steps aside and the game decides as always.
 
 local LOG = "[NoWitnesses] "
-local PEDS = 1 -- entity type for _GET_ENTITIES_NEAR_POINT
+local PEDS = 1 -- entity types for _GET_ENTITIES_NEAR_POINT
+local OBJECTS = 3
+local CAMERA_SIGHT = 30.0
+local camera_models: { [number]: boolean } = {}
+for _, name in { "01a", "01b", "02a", "03a", "04a", "04b", "06a", "07a", "07b", "07c", "08a", "09a", "10a" } do
+    camera_models[vise.joaat("prop_am_cctv_camera_" .. name)] = true
+end
+camera_models[vise.joaat("prop_am_cctv_camprison_01a")] = true
 local SCAN = 0.15 -- seconds between two looks at the people around you
 local WINDOW = 3.0 -- a silenced shot counts as "just now" for this long
 local LOUD = 60.0 -- after a loud shot nothing is taken back for this long
@@ -23,7 +30,7 @@ local REACH = 3.5 -- how close a melee target has to be
 local AHEAD = 0.17 -- cosine of 80 degrees: how far to the side people notice you
 local ZERO = string.rep("\0", 16)
 
-local settings = { enabled = true, sight = 50, bodies = true, log = false }
+local settings = { enabled = true, sight = 50, bodies = true, cameras = true, log = false }
 
 local clock = 0.0
 local me: string? = nil
@@ -58,6 +65,16 @@ local body_turn = 0
 local finder: Finder? = nil
 local search: Search? = nil
 local next_scene = 0.0
+local cameras: { string } = {}
+local is_camera: { [string]: boolean } = {}
+local models_at = 0.0
+local next_cameras = 0.0
+local cameras_told = 0
+local filmed = false -- a camera has you in sight right now
+local filmed_at = -1000.0 -- the last attack a camera saw
+local noise_at = -1000.0 -- the last loud shot
+local stars_told = 0
+local stars_off = false
 local free = false -- no mission or cutscene, you are up
 local cleared = 0
 local clear_at = -1000.0
@@ -273,6 +290,104 @@ local function check_report(player: string, wanted: number)
     end
 end
 
+-- Security cameras. One that works and has a clear line to you is a witness nobody can silence.
+local function camera_works(cam: string): boolean
+    return valid(cam) and yes("ENTITY::DOES_ENTITY_EXIST", "h->b", cam)
+        and not yes("OBJECT::HAS_OBJECT_BEEN_BROKEN", "h,b->b", cam, false)
+        and not yes("OBJECT::_HAS_OBJECT_BEEN_DAMAGED", "h->b", cam)
+end
+local function find_cameras(player: string)
+    next_cameras = clock + 1.0
+    if clock - models_at > 60 then
+        models_at = clock
+        is_camera = {}
+    end
+    cameras = {}
+    local ok, x, y, z = call("ENTITY::GET_ENTITY_COORDS", "h,b->v3", player, true)
+    if not ok or type(x) ~= "number" then
+        return
+    end
+    local okc, set = call("ITEMSETS::CREATE_ITEMSET", "b->u64", true)
+    if not okc or set == nil then
+        return
+    end
+    if call("ENTITY::_GET_ENTITIES_NEAR_POINT", "v3,f32,u64,i32->i32", x, y, z, CAMERA_SIGHT, set, OBJECTS) then
+        local oks, size = call("ITEMSETS::GET_ITEMSET_SIZE", "u64->i32", set)
+        for i = 0, math.min(if oks and type(size) == "number" then size else 0, 400) - 1 do
+            local oki, item = call("ITEMSETS::GET_INDEXED_ITEM_IN_ITEMSET", "i32,u64->u64", i, set)
+            local oke, ent = false, nil :: any
+            if oki and item ~= nil then
+                oke, ent = call("MISC::_GET_ENTITY_FROM_ITEM", "u64->h", item)
+            end
+            if oke and valid(ent) then
+                local known = is_camera[ent]
+                if known == nil then
+                    local okm, model = call("ENTITY::GET_ENTITY_MODEL", "h->u32", ent)
+                    known = okm and type(model) == "number" and camera_models[model] == true
+                    is_camera[ent] = known
+                end
+                if known and #cameras < 8 then
+                    table.insert(cameras, ent)
+                end
+            end
+        end
+    end
+    call("ITEMSETS::DESTROY_ITEMSET", "u64->", set)
+    if #cameras ~= cameras_told then
+        cameras_told = #cameras
+        detail(string.format("%d camera(s) near", #cameras))
+    end
+end
+local function on_camera(player: string): boolean
+    if not settings.cameras then
+        return false
+    end
+    if clock >= next_cameras then
+        find_cameras(player)
+    end
+    for _, cam in cameras do
+        -- Its origin can lie in the wall it hangs on, so either direction will do.
+        if camera_works(cam) and (yes("ENTITY::HAS_ENTITY_CLEAR_LOS_TO_ENTITY", "h,h,b,b->b", player, cam, true, false)
+            or yes("ENTITY::HAS_ENTITY_CLEAR_LOS_TO_ENTITY", "h,h,b,b->b", cam, player, true, false)) then
+            return true
+        end
+    end
+    return false
+end
+
+-- Every change of the stars goes to the log with what came before it.
+local function ago(at: number): string
+    return if at < -500 or clock - at > 600 then "-" else string.format("%.0f s ago", clock - at)
+end
+local function watch_stars(player: string)
+    local off = yes("PLAYER::_IS_WANTED_LEVEL_DISABLED", "h->b", player)
+    if off ~= stars_off then
+        stars_off = off
+        say(if off then "stars are switched off by another mod or the game" else "stars are possible again")
+    end
+    local ok, level = call("PLAYER::GET_PLAYER_WANTED_LEVEL", "h->i32", player)
+    if not ok or type(level) ~= "number" or level == stars_told then
+        return
+    end
+    local before = stars_told
+    stars_told = level
+    if level < before then
+        say(string.format("stars %d -> %d", before, level))
+        return
+    end
+    local fighting = 0
+    local okp, x, y, z = call("ENTITY::GET_ENTITY_COORDS", "h,b->v3", player, true)
+    if okp and type(x) == "number" then
+        for _, ped in near(x, y, z, 60) do
+            if ped ~= player and yes("PED::_IS_PED_A_COP", "h->b", ped) and not down(ped) and yes("PED::IS_PED_IN_COMBAT", "h,h->b", ped, player) then
+                fighting += 1
+            end
+        end
+    end
+    say(string.format("stars %d -> %d: report by this mod %s, quiet attack %s, loud shot %s, on camera %s, officers fighting you %d%s",
+        before, level, ago(report_at), ago(attack_at), ago(noise_at), ago(filmed_at), fighting, if search ~= nil then ", search under way" else ""))
+end
+
 local function look(player: string)
     local out: { string } = {}
     local ok, x, y, z = call("ENTITY::GET_ENTITY_COORDS", "h,b->v3", player, true)
@@ -299,6 +414,7 @@ local function look(player: string)
         end
     end
     seers = out
+    filmed = on_camera(player)
     for ped, first in hit_first do
         if clock - first > WITNESS_TIME then
             hit_first[ped] = nil
@@ -371,6 +487,7 @@ end
 local function act(player: string, quiet: boolean)
     if not quiet then
         loud_at = clock
+        noise_at = clock
         forget_shot()
         witnesses = {}
         alarm = {}
@@ -385,6 +502,19 @@ local function act(player: string, quiet: boolean)
     attack_at = clock
     look(player)
     if wanted_before > 0 then
+        return
+    end
+    if filmed then
+        -- Nothing is taken back for a while: the recording is there, whoever else goes down.
+        filmed_at = clock
+        loud_at = clock
+        forget_shot()
+        cover(nil)
+        for _, ped in seers do
+            add_witness(ped)
+        end
+        tell_seen(victim or aimed)
+        say("a camera saw the attack, the game decides")
         return
     end
     if #seers == 0 then
@@ -645,6 +775,7 @@ local function tick(dt: number)
     end
     if clock >= next_state then
         next_state = clock + 0.5
+        watch_stars(ped)
         local can, now = may_run(ped)
         free = can
         if now ~= allowed then
@@ -774,7 +905,7 @@ local function tick(dt: number)
             discard(ped, "quiet attack without a witness, forgotten")
         end
     end
-    local hide = (silenced or foe ~= nil or victim ~= nil or clock - quiet_at < WINDOW) and #seers == 0 and not alarmed() and not witness_up() and clock - loud_at > WINDOW
+    local hide = (silenced or foe ~= nil or victim ~= nil or clock - quiet_at < WINDOW) and #seers == 0 and not filmed and not alarmed() and not witness_up() and clock - loud_at > WINDOW
     cover(if hide then ped else nil)
 end
 
@@ -799,6 +930,9 @@ if type(events) == "table" and type(events.on) == "function" then
                 drop_scene(me)
             end
         end
+        if type(data.cameras) == "boolean" then
+            settings.cameras = data.cameras
+        end
         if type(data.log) == "boolean" then
             settings.log = data.log
         end
@@ -807,4 +941,4 @@ if type(events) == "table" and type(events.on) == "function" then
         end
     end)
 end
-say("0.3.0 ready")
+say("0.3.1 ready")

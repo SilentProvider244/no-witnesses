@@ -7,6 +7,7 @@ local function fresh()
 	W.t, W.px, W.tasks, W.wanted, W.peds, W.sets, W.log, W.hidden, W.order = 0, 0, {}, 0, {}, {}, {}, {}, {}
 	W.mission, W.vehicle, W.silenced, W.firing, W.aim, W.insist, W.discards, W.clears, W.reports = false, false, true, false, nil, false, 0, 0, {}
 	W.me = H(1)
+	W.cams, W.cam_sees, W.cam_broken, W.off = {}, true, false, false
 	W.grab, W.stab, W.foe, W.punch, W.blade, W.gun = nil, nil, nil, false, false, false
 end
 fresh()
@@ -23,13 +24,13 @@ N["ANIMSCENE::_IS_CUTSCENE_PLAYING"] = function() return false end
 N["PED::IS_PED_IN_ANY_VEHICLE"] = function(h, a, b, c) assert(a ~= nil and b ~= nil and c ~= nil) return h == W.me and W.vehicle end
 N["ENTITY::IS_ENTITY_DEAD"] = function(h) return W.peds[h] ~= nil and W.peds[h].dead end
 N["PED::IS_PED_INCAPACITATED"] = function() return false end
-N["ENTITY::DOES_ENTITY_EXIST"] = function(h) return h == W.me or W.peds[h] ~= nil end
+N["ENTITY::DOES_ENTITY_EXIST"] = function(h) return h == W.me or table.find(W.cams, h) ~= nil or W.peds[h] ~= nil end
 N["ENTITY::GET_ENTITY_COORDS"] = function(h) if h == W.me then return W.px, 0, 0 end local p = W.peds[h] return p.x, p.y, 0 end
 N["ENTITY::GET_ENTITY_FORWARD_VECTOR"] = function(h) local p = W.peds[h] return p.fx, p.fy, 0 end
 N["PED::IS_PED_HUMAN"] = function() return true end
 N["PED::_IS_PED_A_COP"] = function(h) return W.peds[h].cop end
 N["ENTITY::IS_ENTITY_A_MISSION_ENTITY"] = function(h) return W.peds[h].script end
-N["ENTITY::HAS_ENTITY_CLEAR_LOS_TO_ENTITY"] = function(h, t) if t ~= W.me and W.peds[h].blos ~= nil then return W.peds[h].blos end return W.peds[h].los end
+N["ENTITY::HAS_ENTITY_CLEAR_LOS_TO_ENTITY"] = function(h, t) if h == H(200) then return false end if t == H(200) then return W.cam_sees end if t ~= W.me and W.peds[h].blos ~= nil then return W.peds[h].blos end return W.peds[h].los end
 N["TASK::TASK_GO_TO_ENTITY"] = function(h, b, ms, near, speed) assert(W.peds[h] and not W.peds[h].dead and W.peds[b] and ms > 0 and near and speed) W.tasks[h] = "go" W.peds[h].x, W.peds[h].y = W.peds[b].x + 3, W.peds[b].y end
 N["TASK::TASK_WANDER_IN_AREA"] = function(h, x, y, z, r, a, b, c) assert(W.peds[h] and x and y and z and r and a and b and c == false) W.tasks[h] = "search" end
 N["TASK::TASK_WANDER_STANDARD"] = function(h, a, b) assert(a and b) W.tasks[h] = "free" end
@@ -56,15 +57,22 @@ N["LAW::_DISCARD_CRIMES_OF_PED"] = function() W.discards += 1 W.reports = {} end
 N["LAW::_SUPPRESS_WITNESSES_FOR_PED"] = function(h, on) W.hidden[h] = on or nil end
 N["ITEMSETS::CREATE_ITEMSET"] = function() W.open = (W.open or 0) + 1 table.insert(W.sets, {}) return #W.sets end
 N["ITEMSETS::DESTROY_ITEMSET"] = function() W.open -= 1 end
-N["ENTITY::_GET_ENTITIES_NEAR_POINT"] = function(x, y, _, r, set)
+N["ENTITY::_GET_ENTITIES_NEAR_POINT"] = function(x, y, _, r, set, kind)
+	if kind == 3 then for _, h in W.cams do table.insert(W.sets[set], h) end return #W.cams end
 	for _, h in W.order do local p = W.peds[h] if p and (p.x - x) ^ 2 + (p.y - y) ^ 2 <= r * r then table.insert(W.sets[set], h) end end
 	return #W.sets[set]
 end
+N["MISC::_GET_ENTITY_FROM_ITEM"] = function(i) return W.item[i] end
+N["ENTITY::GET_ENTITY_MODEL"] = function(h) return if h == H(200) then 4711 else 1 end
+N["OBJECT::HAS_OBJECT_BEEN_BROKEN"] = function(h, b) assert(b == false) return W.cam_broken end
+N["OBJECT::_HAS_OBJECT_BEEN_DAMAGED"] = function() return W.cam_broken end
+N["PLAYER::_IS_WANTED_LEVEL_DISABLED"] = function() return W.off == true end
 N["ITEMSETS::GET_ITEMSET_SIZE"] = function(s) return #W.sets[s] end
 N["ITEMSETS::GET_INDEXED_ITEM_IN_ITEMSET"] = function(i, s) W.item = W.sets[s] return i + 1 end
 N["MISC::_GET_PED_FROM_INDEXED_ITEM"] = function(i) return W.item[i] end
 
 vise = {
+	joaat = function(s) return if s == "prop_am_cctv_camera_04a" then 4711 else #s * 1000 + string.byte(s, #s - 1) * 10 + string.byte(s, #s) end,
 	log = function(s) table.insert(W.log, s) end,
 	on_tick = function(f) tick_fn = f end,
 	on_unload = function(f) unload_fn = f end,
