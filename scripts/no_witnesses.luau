@@ -1,5 +1,5 @@
 --!strict
--- No Witnesses 0.3.1, burhan522, GPL-3.0-or-later.
+-- No Witnesses 0.3.1, SilentProvider244, GPL-3.0-or-later.
 -- The game already lets people report what they saw. What it lacks is the case where nobody did: a
 -- silent kill of an officer brings stars at once. While you hold a silenced weapon or go for someone
 -- with your hands or a blade, and nobody but your target sees you, this script takes you out of the game's own witness check. As soon as

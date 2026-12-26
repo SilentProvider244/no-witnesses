@@ -20,7 +20,7 @@ Cameras are recognised by their model, up to 30 m away and with a clear line to 
 
 ## Install
 
-Download the zip from [Releases](https://github.com/burhan522/no-witnesses/releases), unpack it into PengVIn's `mods` folder and switch the mod on. VISE has to be installed too.
+Download the zip from [Releases](https://github.com/SilentProvider244/no-witnesses/releases), unpack it into PengVIn's `mods` folder and switch the mod on. VISE has to be installed too.
 
 ## Settings
 
