@@ -1,5 +1,5 @@
 --!strict
--- No Witnesses 0.2.1, burhan522, GPL-3.0-or-later.
+-- No Witnesses 0.3.0, burhan522, GPL-3.0-or-later.
 -- The game already lets people report what they saw. What it lacks is the case where nobody did: a
 -- silent kill of an officer brings stars at once. While you hold a silenced weapon or go for someone
 -- with your hands or a blade, and nobody but your target sees you, this script takes you out of the game's own witness check. As soon as
@@ -16,11 +16,14 @@ local MELEE_TIME = 4.0 -- the same for an attack by hand or blade, which takes l
 local AFTER = 20.0 -- how long after an attack officers who turn on you are looked for
 local REPORT = 6.0 -- an officer who fights you this long has called it in
 local REPORT_STARS = 2
+local FIND = 25.0 -- how close an officer has to be to notice a body
+local SCENE = 40.0 -- how close to the body you look suspicious with a gun out
+local SEARCH = 90.0 -- how long they search
 local REACH = 3.5 -- how close a melee target has to be
 local AHEAD = 0.17 -- cosine of 80 degrees: how far to the side people notice you
 local ZERO = string.rep("\0", 16)
 
-local settings = { enabled = true, sight = 50, log = false }
+local settings = { enabled = true, sight = 50, bodies = true, log = false }
 
 local clock = 0.0
 local me: string? = nil
@@ -47,6 +50,15 @@ local attack_at = -1000.0 -- your last quiet attack
 local alarm: { [string]: number } = {} -- officers fighting you after it -> since when
 local report_at = -1000.0
 local report_tries = 0
+type Search = { x: number, y: number, z: number, body: string, till: number, look: number, seen: number?, cops: { [string]: { walking: boolean, at: number } }, count: number }
+type Finder = { ped: string, body: string, since: number, known: boolean }
+local bodies: { { ped: string, at: number } } = {}
+local known_body: { [string]: boolean } = {}
+local body_turn = 0
+local finder: Finder? = nil
+local search: Search? = nil
+local next_scene = 0.0
+local free = false -- no mission or cutscene, you are up
 local cleared = 0
 local clear_at = -1000.0
 local warned: { [string]: boolean } = {}
@@ -104,29 +116,33 @@ local function forget_shot()
     quiet_open = false
     quiet_at = -1000.0
 end
-local function reset()
+-- Getting into a car: nothing more to hide, but reports and searches go on.
+local function pause()
     cover(nil)
     forget_shot()
-    witnesses = {}
-    alarm = {}
-    attack_at = -1000.0
     hit_first = {}
     by_hand = {}
     victim = nil
     seers = {}
     aimed = nil
 end
+local function reset()
+    pause()
+    witnesses = {}
+    alarm = {}
+    attack_at = -1000.0
+end
 
 -- Off in missions and cutscenes, in vehicles and when you are down. An unknown state counts as off.
-local function may_run(ped: string): boolean
+local function may_run(ped: string): (boolean, boolean)
     local ok, mission = call("VISE::_IS_MISSION_ACTIVE", "->b")
     if not ok or mission == true or mission == 1 then
-        return false
+        return false, false
     end
     if yes("ANIMSCENE::_IS_CUTSCENE_PLAYING", "->b") or down(ped) then
-        return false
+        return false, false
     end
-    return not yes("PED::IS_PED_IN_ANY_VEHICLE", "h,b,b,b->b", ped, false, false, false)
+    return true, not yes("PED::IS_PED_IN_ANY_VEHICLE", "h,b,b,b->b", ped, false, false, false)
 end
 
 local function near(x: number, y: number, z: number, radius: number): { string }
@@ -412,11 +428,208 @@ local function check_witnesses(player: string, wanted: number)
     end
 end
 
+-- Bodies. An officer who comes across one calls it in after a few seconds; officers nearby then
+-- search the place. They do not know you: only being caught there gives you away.
+local function officer(ped: string, player: string): boolean
+    return ped ~= player and yes("PED::_IS_PED_A_COP", "h->b", ped) and not down(ped) and not held(ped) and not yes("PED::IS_PED_IN_COMBAT", "h,h->b", ped, player)
+end
+local function place(ped: string): (number?, number, number)
+    if valid(ped) and yes("ENTITY::DOES_ENTITY_EXIST", "h->b", ped) then
+        local ok, x, y, z = call("ENTITY::GET_ENTITY_COORDS", "h,b->v3", ped, true)
+        if ok and type(x) == "number" then
+            return x, y, z
+        end
+    end
+    return nil, 0, 0
+end
+local function apart(ax: number, ay: number, az: number, bx: number, by: number, bz: number): number
+    return math.sqrt((ax - bx) ^ 2 + (ay - by) ^ 2 + (az - bz) ^ 2)
+end
+local function collect_bodies()
+    for ped in hit_first do
+        if #bodies < 12 and not known_body[ped] and valid(ped) and down(ped) and yes("PED::IS_PED_HUMAN", "h->b", ped) then
+            known_body[ped] = true
+            table.insert(bodies, { ped = ped, at = clock })
+        end
+    end
+end
+local function end_search(player: string?)
+    local s = search
+    search = nil
+    if s == nil or player == nil then
+        return -- with stars the game gives the orders
+    end
+    for ped in s.cops do
+        if valid(ped) and yes("ENTITY::DOES_ENTITY_EXIST", "h->b", ped) and officer(ped, player) then
+            call("TASK::CLEAR_PED_TASKS", "h,b->", ped, true)
+            call("TASK::TASK_WANDER_STANDARD", "h,f32,i32->", ped, 10.0, 0)
+        end
+    end
+    say("the search is over")
+end
+local function drop_scene(player: string?)
+    end_search(player)
+    bodies = {}
+    known_body = {}
+    finder = nil
+end
+-- He knows it was you: the report goes out now.
+local function give_away(ped: string)
+    report_tries = 0
+    alarm[ped] = clock - REPORT - 0.1
+    tell_seen(ped)
+end
+-- Caught at the scene: in an officer's sight with a gun out, or right next to the body.
+local function caught(ped: string, player: string, x: number, y: number, z: number, sx: number, sy: number, sz: number): boolean
+    local dist = apart(x, y, z, sx, sy, sz)
+    if not allowed or dist > SCENE or not (dist < 6 or yes("WEAPON::IS_PED_ARMED", "h,i32->b", player, 4)) then
+        return false
+    end
+    local ox, oy, oz = place(ped)
+    return ox ~= nil and apart(ox, oy, oz, x, y, z) < 30 and officer(ped, player) and sees(ped, player, x, y, z)
+end
+local function step_search(s: Search, player: string, x: number, y: number, z: number)
+    if clock > s.till or apart(x, y, z, s.x, s.y, s.z) > 300 then
+        end_search(player)
+        return
+    end
+    local spotted: string? = nil
+    for ped, c in s.cops do
+        local ox, oy, oz = place(ped)
+        if ox == nil or not officer(ped, player) then
+            s.cops[ped] = nil
+            s.count -= 1
+            continue
+        end
+        if c.walking and (apart(ox, oy, oz, s.x, s.y, s.z) < 8 or clock - c.at > 25) then
+            c.walking = false
+            call("TASK::TASK_WANDER_IN_AREA", "h,v3,f32,f32,f32,b->", ped, s.x, s.y, s.z, 25.0, 2.0, 6.0, false)
+        end
+        if spotted == nil and caught(ped, player, x, y, z, s.x, s.y, s.z) then
+            spotted = ped
+        end
+    end
+    if spotted == nil then
+        s.seen = nil
+    elseif s.seen == nil then
+        s.seen = clock
+    elseif clock - s.seen > 1.4 and next(alarm) == nil then
+        say("caught at the scene")
+        give_away(spotted)
+        return
+    end
+    if clock >= s.look and s.count < 6 then
+        s.look = clock + 5.0
+        for _, ped in near(s.x, s.y, s.z, 120) do
+            if s.count >= 6 then
+                break
+            end
+            if s.cops[ped] == nil and officer(ped, player) and not yes("ENTITY::IS_ENTITY_A_MISSION_ENTITY", "h->b", ped) and not yes("PED::IS_PED_IN_ANY_VEHICLE", "h,b,b,b->b", ped, false, false, false) then
+                s.cops[ped] = { walking = true, at = clock }
+                s.count += 1
+                if yes("ENTITY::DOES_ENTITY_EXIST", "h->b", s.body) then
+                    call("TASK::TASK_GO_TO_ENTITY", "h,h,i32,f32,f32->", ped, s.body, 25000, 4.0, 2.0)
+                end
+            end
+        end
+    end
+end
+local function step_finder(f: Finder, player: string, x: number, y: number, z: number)
+    local bx, by, bz = place(f.body)
+    if bx == nil or place(f.ped) == nil then
+        finder = nil
+        return
+    end
+    if down(f.ped) then
+        finder = nil
+        say("the officer who found the body is down before the report")
+        return
+    end
+    if alarm[f.ped] ~= nil then
+        finder = nil -- he fights you and reports that
+        return
+    end
+    if held(f.ped) then
+        f.since = clock
+        return
+    end
+    if not f.known and caught(f.ped, player, x, y, z, bx, by, bz) then
+        f.known = true
+        add_witness(f.ped)
+        say("he saw you with the body")
+    end
+    if clock - f.since <= REPORT then
+        return
+    end
+    finder = nil
+    for i = #bodies, 1, -1 do
+        local ox, oy, oz = place(bodies[i].ped)
+        if ox == nil or apart(ox, oy, oz, bx, by, bz) < 60 then
+            table.remove(bodies, i)
+        end
+    end
+    if f.known then
+        say("the body is reported, and so are you")
+        give_away(f.ped)
+        return
+    end
+    say("the body is reported, officers search the area")
+    search = { x = bx, y = by, z = bz, body = f.body, till = clock + SEARCH, look = 0.0, seen = nil, cops = {}, count = 0 }
+end
+local function scene(player: string)
+    collect_bodies()
+    if (#bodies == 0 and finder == nil and search == nil) or clock < next_scene then
+        return
+    end
+    next_scene = clock + 0.5
+    local okw, level = call("PLAYER::GET_PLAYER_WANTED_LEVEL", "h->i32", player)
+    if okw and type(level) == "number" and level > 0 then
+        drop_scene(nil)
+        for ped in hit_first do
+            known_body[ped] = true -- the police know about these
+        end
+        return
+    end
+    local x, y, z = place(player)
+    if x == nil then
+        return
+    end
+    if search ~= nil then
+        step_search(search, player, x, y, z)
+        return
+    end
+    if finder ~= nil then
+        step_finder(finder, player, x, y, z)
+        return
+    end
+    -- One body per turn.
+    body_turn = body_turn % #bodies + 1
+    local body = bodies[body_turn]
+    local bx, by, bz = place(body.ped)
+    if bx == nil or clock - body.at > 300 then
+        table.remove(bodies, body_turn)
+        return
+    end
+    for _, ped in near(bx, by, bz, FIND) do
+        if ped ~= body.ped and alarm[ped] == nil and officer(ped, player) and sees(ped, body.ped, bx, by, bz) then
+            finder = { ped = ped, body = body.ped, since = clock, known = table.find(witnesses, ped) ~= nil }
+            say("an officer found a body")
+            if not yes("ENTITY::IS_ENTITY_A_MISSION_ENTITY", "h->b", ped) then
+                call("TASK::TASK_GO_TO_ENTITY", "h,h,i32,f32,f32->", ped, body.ped, 8000, 2.0, 2.0)
+            end
+            return
+        end
+    end
+end
+
 local function tick(dt: number)
     clock += if dt == dt and dt > 0 then math.min(dt, 0.25) else 0.016
     if not settings.enabled or not vise.native.available() then
-        if covered ~= nil or quiet_open then
+        if covered ~= nil or quiet_open or next(alarm) ~= nil then
             reset()
+        end
+        if search ~= nil or finder ~= nil or #bodies > 0 then
+            drop_scene(me)
         end
         return
     end
@@ -425,23 +638,42 @@ local function tick(dt: number)
         return
     end
     if ped ~= me then
+        drop_scene(if me ~= nil then ped else nil)
         reset()
         me = ped
         next_state = 0.0
     end
     if clock >= next_state then
         next_state = clock + 0.5
-        local now = may_run(ped)
+        local can, now = may_run(ped)
+        free = can
         if now ~= allowed then
             allowed = now
             detail(if now then "active" else "paused: mission, cutscene, vehicle or down")
         end
-        if not allowed then
+        if not free then
+            drop_scene(ped)
             reset()
+        elseif not allowed then
+            collect_bodies()
+            pause()
         end
+    end
+    if free and settings.bodies then
+        scene(ped)
     end
     if not allowed then
         was_shooting = false
+        if next(alarm) ~= nil then
+            local okv, stars = call("PLAYER::GET_PLAYER_WANTED_LEVEL", "h->i32", ped)
+            if okv and type(stars) == "number" and stars > 0 then
+                alarm = {}
+                witnesses = {}
+                attack_at = -1000.0
+            else
+                check_report(ped, 0)
+            end
+        end
         return
     end
 
@@ -547,7 +779,10 @@ local function tick(dt: number)
 end
 
 vise.on_tick(tick)
-vise.on_unload(reset)
+vise.on_unload(function()
+    drop_scene(me)
+    reset()
+end)
 
 local events = (vise :: any).events
 if type(events) == "table" and type(events.on) == "function" then
@@ -558,6 +793,12 @@ if type(events) == "table" and type(events.on) == "function" then
         if type(data.enabled) == "boolean" then
             settings.enabled = data.enabled
         end
+        if type(data.bodies) == "boolean" then
+            settings.bodies = data.bodies
+            if not data.bodies and (search ~= nil or finder ~= nil or #bodies > 0) then
+                drop_scene(me)
+            end
+        end
         if type(data.log) == "boolean" then
             settings.log = data.log
         end
@@ -566,4 +807,4 @@ if type(events) == "table" and type(events.on) == "function" then
         end
     end)
 end
-say("0.2.1 ready")
+say("0.3.0 ready")

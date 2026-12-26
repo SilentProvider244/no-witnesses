@@ -4,7 +4,7 @@ local W = {}
 local function H(n) return string.rep("\0", 15) .. string.char(n) end
 local tick_fn, config_fn, unload_fn
 local function fresh()
-	W.t, W.wanted, W.peds, W.sets, W.log, W.hidden, W.order = 0, 0, {}, {}, {}, {}, {}
+	W.t, W.px, W.tasks, W.wanted, W.peds, W.sets, W.log, W.hidden, W.order = 0, 0, {}, 0, {}, {}, {}, {}, {}
 	W.mission, W.vehicle, W.silenced, W.firing, W.aim, W.insist, W.discards, W.clears, W.reports = false, false, true, false, nil, false, 0, 0, {}
 	W.me = H(1)
 	W.grab, W.stab, W.foe, W.punch, W.blade, W.gun = nil, nil, nil, false, false, false
@@ -20,16 +20,20 @@ local N = {}
 N["PLAYER::PLAYER_PED_ID"] = function() return W.me end
 N["VISE::_IS_MISSION_ACTIVE"] = function() return W.mission end
 N["ANIMSCENE::_IS_CUTSCENE_PLAYING"] = function() return false end
-N["PED::IS_PED_IN_ANY_VEHICLE"] = function(_, a, b, c) assert(a ~= nil and b ~= nil and c ~= nil) return W.vehicle end
+N["PED::IS_PED_IN_ANY_VEHICLE"] = function(h, a, b, c) assert(a ~= nil and b ~= nil and c ~= nil) return h == W.me and W.vehicle end
 N["ENTITY::IS_ENTITY_DEAD"] = function(h) return W.peds[h] ~= nil and W.peds[h].dead end
 N["PED::IS_PED_INCAPACITATED"] = function() return false end
-N["ENTITY::DOES_ENTITY_EXIST"] = function(h) return W.peds[h] ~= nil end
-N["ENTITY::GET_ENTITY_COORDS"] = function(h) if h == W.me then return 0, 0, 0 end local p = W.peds[h] return p.x, p.y, 0 end
+N["ENTITY::DOES_ENTITY_EXIST"] = function(h) return h == W.me or W.peds[h] ~= nil end
+N["ENTITY::GET_ENTITY_COORDS"] = function(h) if h == W.me then return W.px, 0, 0 end local p = W.peds[h] return p.x, p.y, 0 end
 N["ENTITY::GET_ENTITY_FORWARD_VECTOR"] = function(h) local p = W.peds[h] return p.fx, p.fy, 0 end
 N["PED::IS_PED_HUMAN"] = function() return true end
 N["PED::_IS_PED_A_COP"] = function(h) return W.peds[h].cop end
 N["ENTITY::IS_ENTITY_A_MISSION_ENTITY"] = function(h) return W.peds[h].script end
-N["ENTITY::HAS_ENTITY_CLEAR_LOS_TO_ENTITY"] = function(h) return W.peds[h].los end
+N["ENTITY::HAS_ENTITY_CLEAR_LOS_TO_ENTITY"] = function(h, t) if t ~= W.me and W.peds[h].blos ~= nil then return W.peds[h].blos end return W.peds[h].los end
+N["TASK::TASK_GO_TO_ENTITY"] = function(h, b, ms, near, speed) assert(W.peds[h] and not W.peds[h].dead and W.peds[b] and ms > 0 and near and speed) W.tasks[h] = "go" W.peds[h].x, W.peds[h].y = W.peds[b].x + 3, W.peds[b].y end
+N["TASK::TASK_WANDER_IN_AREA"] = function(h, x, y, z, r, a, b, c) assert(W.peds[h] and x and y and z and r and a and b and c == false) W.tasks[h] = "search" end
+N["TASK::TASK_WANDER_STANDARD"] = function(h, a, b) assert(a and b) W.tasks[h] = "free" end
+N["TASK::CLEAR_PED_TASKS"] = function(h, b) assert(b == true) W.tasks[h] = nil end
 N["PLAYER::_GET_PARTNER_PED"] = function() return W.partner or string.rep("\0", 16) end
 N["WEAPON::_IS_PED_CURRENT_WEAPON_SILENCED"] = function() return W.silenced end
 N["PED::IS_PED_SHOOTING"] = function() return W.firing end

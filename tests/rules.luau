@@ -1,7 +1,7 @@
 local failed, count = 0, 0
 local function test(name, f)
 	unload_fn() fresh() W.silenced = false run(62) W.silenced = true run(0.6) W.log = {}
-	config_fn({ enabled = true, sight = 50, log = true })
+	config_fn({ enabled = true, sight = 50, bodies = true, log = true })
 	local ok, err = pcall(f)
 	if ok and (W.open or 0) ~= 0 then ok, err = false, "itemset left open" end
 	for _, l in W.log do if string.find(l, "command failed") then ok, err = false, l end end
@@ -135,6 +135,56 @@ end)
 test("a cap on the stars does not make it repeat for ever", function()
 	W.cap = 0 W.set = 0 local a = add(2, 12, 0, AWAY, true) local b = add(3, 20, 5, AWAY, true) shoot(a) b.fights = true run(18) W.cap = nil
 	assert(W.set == 5, W.set)
+end)
+-- The second officer stands behind a wall for you, but sees the body.
+local function scene_of(n)
+	local a = add(2, 12, 0, AWAY, true) local b = add(3, 28, 0, TO_ME, true) b.los = false b.blos = false
+	for i = 4, 3 + (n or 0) do local c = add(i, 60 + i, 0, AWAY, true) c.los = false end
+	shoot(a) run(4) return a, b
+end
+local function said(t) for _, l in W.log do if string.find(l, t, 1, true) then return true end end return false end
+test("body found, you are gone: a search, no stars", function()
+	local a, b = scene_of(3) W.px = -150 b.blos = true run(4) assert(said("found a body") and not said("is reported"))
+	run(8) assert(said("search the area") and W.wanted == 0 and W.tasks[b.h] == "search" and W.tasks[H(4)] == "search")
+	run(95) assert(said("search is over") and W.wanted == 0 and W.tasks[b.h] == "free" and W.tasks[H(4)] == "free")
+end)
+test("body never found", function()
+	scene_of() run(60) assert(W.wanted == 0 and not said("found a body"))
+end)
+test("finder stopped before the report", function()
+	local a, b = scene_of() b.blos = true run(2) assert(said("found a body")) shoot(b) run(20)
+	assert(W.wanted == 0 and not said("is reported") and said("down before the report"))
+end)
+test("finder sees you standing there with a gun", function()
+	local a, b = scene_of() W.gun = true b.blos = true b.los = true run(2) b.fx = -1 run(9) assert(W.wanted == 2 and said("so are you"))
+end)
+test("back at the scene with a gun out", function()
+	local a, b = scene_of() W.px = -150 b.blos = true run(12) assert(W.wanted == 0) b.los = true W.px = -5 W.silenced = false W.gun = true run(4)
+	assert(W.wanted == 2 and said("caught at the scene"))
+end)
+test("back at the scene as a passer-by", function()
+	local a, b = scene_of() W.px = -150 b.blos = true run(12) b.los = true W.px = -5 W.silenced = false W.gun = false run(20) assert(W.wanted == 0)
+end)
+test("body found after you drove off", function()
+	local a, b = scene_of(2) W.vehicle = true run(1) W.px = -200 b.blos = true run(12) assert(W.wanted == 0 and said("search the area"))
+	W.px = -400 run(2) assert(said("search is over"))
+end)
+test("fleeing by car does not stop a report", function()
+	local a = add(2, 12, 0, AWAY, true) local b = add(3, 20, 5, AWAY, true) shoot(a) b.fights = true run(1) W.vehicle = true run(9) assert(W.wanted == 2)
+end)
+test("mission starts during a search", function()
+	local a, b = scene_of(2) W.px = -150 b.blos = true run(12) W.mission = true run(1) assert(W.tasks[b.h] == "free" and said("search is over"))
+	W.px = 0 b.los = true W.gun = true run(10) assert(W.wanted == 0)
+end)
+test("stars end the search without new orders", function()
+	local a, b = scene_of(2) W.px = -150 b.blos = true run(12) W.wanted = 2 run(1) assert(W.tasks[b.h] == "search") W.wanted = 0 b.blos = true run(20)
+	assert(W.wanted == 0)
+end)
+test("bodies switched off", function()
+	config_fn({ bodies = false }) local a, b = scene_of() b.blos = true run(20) assert(not said("found a body")) config_fn({ bodies = true })
+end)
+test("officers vanish during a search", function()
+	local a, b = scene_of(3) W.px = -150 b.blos = true run(12) W.peds = {} W.order = {} run(100) assert(W.wanted == 0)
 end)
 print(string.format("%d rules, %d failed", count, failed))
 if failed > 0 then error("failed") end

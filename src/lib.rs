@@ -16,6 +16,7 @@ struct NoWitnesses {
     bridge: ViseBridgeMod,
     enabled: AtomicBool,
     sight: AtomicI64,
+    bodies: AtomicBool,
     log: AtomicBool,
     since_ms: AtomicU64,
 }
@@ -25,6 +26,7 @@ impl NoWitnesses {
         let payload = payload(
             self.enabled.load(Relaxed),
             self.sight.load(Relaxed),
+            self.bodies.load(Relaxed),
             self.log.load(Relaxed),
         );
         let _ = self
@@ -34,9 +36,9 @@ impl NoWitnesses {
     }
 }
 
-fn payload(enabled: bool, sight: i64, log: bool) -> String {
+fn payload(enabled: bool, sight: i64, bodies: bool, log: bool) -> String {
     format!(
-        r#"{{"name":"no_witnesses:config","payload":{{"enabled":{enabled},"sight":{sight},"log":{log}}}}}"#
+        r#"{{"name":"no_witnesses:config","payload":{{"enabled":{enabled},"sight":{sight},"bodies":{bodies},"log":{log}}}}}"#
     )
 }
 
@@ -60,6 +62,10 @@ unsafe extern "C" fn on_sight(user: usize, _: ConfigId, v: i64) {
     // SAFETY: registered with the address of the mod.
     unsafe { with(user, |m| m.sight.store(v, Relaxed)) }
 }
+unsafe extern "C" fn on_bodies(user: usize, _: ConfigId, v: bool) {
+    // SAFETY: registered with the address of the mod.
+    unsafe { with(user, |m| m.bodies.store(v, Relaxed)) }
+}
 unsafe extern "C" fn on_log(user: usize, _: ConfigId, v: bool) {
     // SAFETY: registered with the address of the mod.
     unsafe { with(user, |m| m.log.store(v, Relaxed)) }
@@ -72,6 +78,7 @@ impl NativeMod for NoWitnesses {
             bridge: ViseBridgeMod::build(host, "no-witnesses", None, None, Some("scripts"), None),
             enabled: AtomicBool::new(true),
             sight: AtomicI64::new(50),
+            bodies: AtomicBool::new(true),
             log: AtomicBool::new(false),
             since_ms: AtomicU64::new(RESEND_MS),
         })
@@ -102,6 +109,16 @@ impl NativeMod for NoWitnesses {
             user,
         ) {
             self.sight.store(cfg.get_int(id), Relaxed);
+        }
+        if let Some(id) = cfg.register_bool(
+            "bodies",
+            "Officers find bodies",
+            "An officer who finds a body calls it in, and officers nearby search the place.",
+            true,
+            Some(on_bodies),
+            user,
+        ) {
+            self.bodies.store(cfg.get_bool(id), Relaxed);
         }
         if let Some(id) = cfg.register_bool(
             "log",
@@ -140,8 +157,8 @@ mod tests {
     #[test]
     fn payload_is_valid_json() {
         assert_eq!(
-            super::payload(true, 50, false),
-            r#"{"name":"no_witnesses:config","payload":{"enabled":true,"sight":50,"log":false}}"#
+            super::payload(true, 50, true, false),
+            r#"{"name":"no_witnesses:config","payload":{"enabled":true,"sight":50,"bodies":true,"log":false}}"#
         );
     }
 }
