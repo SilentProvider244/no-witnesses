@@ -181,6 +181,15 @@ local function add_witness(ped: string)
     end
 end
 
+-- Other scripts can listen for this (the adapted Bank Heist does).
+local function tell_seen(target: string?)
+    local cop = target ~= nil and valid(target) and yes("PED::_IS_PED_A_COP", "h->b", target)
+    local ev = (vise :: any).events
+    if type(ev) == "table" and type(ev.emit) == "function" then
+        pcall(ev.emit, "no_witnesses:seen", { cop = cop })
+    end
+end
+
 local function look(player: string)
     local out: { string } = {}
     local ok, x, y, z = call("ENTITY::GET_ENTITY_COORDS", "h,b->v3", player, true)
@@ -196,6 +205,9 @@ local function look(player: string)
                 if not target and sees(ped, player, x, y, z) then
                     table.insert(out, ped)
                     if first ~= nil and wanted_before == 0 then
+                        if table.find(witnesses, ped) == nil then
+                            tell_seen(ped)
+                        end
                         add_witness(ped) -- your target lived to tell
                     end
                 end
@@ -297,6 +309,7 @@ local function act(player: string, quiet: boolean)
         for _, ped in seers do
             add_witness(ped)
         end
+        tell_seen(victim or aimed)
         say(string.format("quiet attack, seen by %d, the game decides", #seers))
     end
 end
