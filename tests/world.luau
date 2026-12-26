@@ -7,6 +7,7 @@ local function fresh()
 	W.t, W.px, W.tasks, W.wanted, W.peds, W.sets, W.log, W.hidden, W.order = 0, 0, {}, 0, {}, {}, {}, {}, {}
 	W.mission, W.vehicle, W.silenced, W.firing, W.aim, W.insist, W.discards, W.clears, W.reports = false, false, true, false, nil, false, 0, 0, {}
 	W.me = H(1)
+	W.nag = nil
 	W.cams, W.cam_sees, W.cam_broken, W.off = {}, true, false, false
 	W.grab, W.stab, W.foe, W.punch, W.blade, W.gun = nil, nil, nil, false, false, false
 end
@@ -90,6 +91,7 @@ local function run(sec)
 			local r = W.reports[i]
 			if r.by.dead then table.remove(W.reports, i) elseif W.t >= r.at then W.wanted = math.max(W.wanted, 1) table.remove(W.reports, i) end
 		end
+		if W.nag and W.t >= W.nag then W.wanted = 2 if not W.stubborn then W.nag = nil end end
 		tick_fn(0.02)
 		if W.insist and W.insist_until and W.t < W.insist_until then W.wanted = 2 end
 	end

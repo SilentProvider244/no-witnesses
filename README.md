@@ -5,7 +5,7 @@ A quiet kill that nobody sees brings no wanted level, not even when it is a poli
 - **Nobody but your target sees you:** nothing happens.
 - **Someone sees you:** the game decides as always. If you silence every witness before the report goes out, it stays quiet.
 - **An officer fights back:** he calls it in after about six seconds, also when you have run off by then. Stop him in time and it stays quiet.
-- **An officer finds a body:** he calls it in after about six seconds, and officers nearby search the place for a minute and a half. They do not know it was you: stay away and nothing happens. Being seen there with a gun out, or right next to the body, brings stars. Stop the finder in time and it stays quiet.
+- **An officer finds a body:** he calls it in after about six seconds, and officers nearby search the place for a minute and a half. They do not know it was you: stay away and nothing happens. Stars that come from a body alone are taken back. Being seen there with a gun out, or right next to the body, brings stars. Stop the finder in time and it stays quiet.
 - **A security camera sees you:** the game decides as always, and breaking the camera afterwards does not help. Shoot it before and it counts for nothing.
 - **You shoot loudly:** stars as always.
 

@@ -75,6 +75,12 @@ local filmed_at = -1000.0 -- the last attack a camera saw
 local noise_at = -1000.0 -- the last loud shot
 local stars_told = 0
 local stars_off = false
+local scene_cleared = 0
+local scene_clear_at = -1000.0
+local seen_at = -1000.0 -- the last attack somebody saw and could still report
+local level_before = -1 -- stars one frame ago, -1 unknown
+local rose_at = -1000.0 -- when they last came up from none
+local scene_seen_at = -1000.0 -- an officer last saw you with a gun out or at the body
 local free = false -- no mission or cutscene, you are up
 local cleared = 0
 local clear_at = -1000.0
@@ -523,6 +529,7 @@ local function act(player: string, quiet: boolean)
         detail("quiet attack, nobody saw it")
     else
         forget_shot()
+        seen_at = clock
         for _, ped in seers do
             add_witness(ped)
         end
@@ -554,6 +561,7 @@ local function check_witnesses(player: string, wanted: number)
         witnesses = {}
         quiet_at = clock
         quiet_open = true
+        seen_at = -1000.0
         discard(player, "every witness is down before a report")
     end
 end
@@ -637,6 +645,7 @@ local function step_search(s: Search, player: string, x: number, y: number, z: n
         end
         if spotted == nil and caught(ped, player, x, y, z, s.x, s.y, s.z) then
             spotted = ped
+            scene_seen_at = clock
         end
     end
     if spotted == nil then
@@ -706,20 +715,97 @@ local function step_finder(f: Finder, player: string, x: number, y: number, z: n
     say("the body is reported, officers search the area")
     search = { x = bx, y = by, z = bz, body = f.body, till = clock + SEARCH, look = 0.0, seen = nil, cops = {}, count = 0 }
 end
+-- Whether anything but the body itself points to you.
+local function suspected(player: string, x: number, y: number, z: number): boolean
+    if next(alarm) ~= nil or #witnesses > 0 or clock - loud_at < LOUD or clock - filmed_at < 240 or clock - seen_at < 240 or clock - attack_at < WINDOW or clock - report_at < 10 or clock - scene_seen_at < 10 then
+        return true
+    end
+    if finder ~= nil and finder.known then
+        return true
+    end
+    local armed = yes("WEAPON::IS_PED_ARMED", "h,i32->b", player, 4)
+    for _, ped in near(x, y, z, settings.sight) do
+        if ped ~= player and yes("PED::_IS_PED_A_COP", "h->b", ped) and sees(ped, player, x, y, z) then
+            if armed then
+                return true
+            end
+            for _, body in bodies do
+                local bx, by, bz = place(body.ped)
+                if bx ~= nil and apart(bx, by, bz, x, y, z) < 6 then
+                    return true
+                end
+            end
+        end
+    end
+    return false
+end
+-- A body on its own is no proof: stars that come from it alone are taken back.
+local function body_only(player: string): boolean
+    if scene_cleared >= 10 then
+        return false
+    end
+    local x, y, z = place(player)
+    if x == nil then
+        return false
+    end
+    local close = search ~= nil or finder ~= nil
+    for _, body in bodies do
+        if close then
+            break
+        end
+        local bx, by, bz = place(body.ped)
+        close = bx ~= nil and apart(bx, by, bz, x, y, z) < 60
+    end
+    if not close or suspected(player, x, y, z) then
+        return false
+    end
+    call("PLAYER::CLEAR_PLAYER_WANTED_LEVEL", "h->", player)
+    call("LAW::_DISCARD_CRIMES_OF_PED", "h->", player)
+    if clock - scene_clear_at > 30 then
+        scene_cleared = 0
+    end
+    scene_cleared += 1
+    scene_clear_at = clock
+    if scene_cleared == 1 then
+        say("stars for a body alone taken back")
+    elseif scene_cleared == 10 then
+        say("the stars for the body keep coming back, left alone")
+    end
+    return true
+end
+
 local function scene(player: string)
     collect_bodies()
-    if (#bodies == 0 and finder == nil and search == nil) or clock < next_scene then
+    if #bodies == 0 and finder == nil and search == nil then
+        scene_cleared = 0
+        level_before = -1
         return
     end
-    next_scene = clock + 0.5
     local okw, level = call("PLAYER::GET_PLAYER_WANTED_LEVEL", "h->i32", player)
-    if okw and type(level) == "number" and level > 0 then
+    local now = if okw and type(level) == "number" then level else 0
+    if now > 0 and (level_before == 0 or level_before == -1 and wanted_before == 0) then
+        rose_at = clock
+    end
+    level_before = now
+    if now > 0 then
+        -- Right after an attack the rules for attacks decide.
+        if clock - rose_at < 0.3 or clock - attack_at < WINDOW then
+            return
+        end
+        if clock - rose_at < 0.6 and body_only(player) then
+            level_before = 0
+            return
+        end
         drop_scene(nil)
         for ped in hit_first do
             known_body[ped] = true -- the police know about these
         end
         return
     end
+    if clock < next_scene then
+        return
+    end
+    next_scene = clock + 0.5
     local x, y, z = place(player)
     if x == nil then
         return
@@ -913,6 +999,8 @@ vise.on_tick(tick)
 vise.on_unload(function()
     drop_scene(me)
     reset()
+    seen_at = -1000.0
+    filmed_at = -1000.0
 end)
 
 local events = (vise :: any).events
