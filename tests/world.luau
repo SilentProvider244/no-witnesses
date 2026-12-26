@@ -7,7 +7,7 @@ local function fresh()
 	W.t, W.px, W.tasks, W.wanted, W.peds, W.sets, W.log, W.hidden, W.order = 0, 0, {}, 0, {}, {}, {}, {}, {}
 	W.mission, W.vehicle, W.silenced, W.firing, W.aim, W.insist, W.discards, W.clears, W.reports = false, false, true, false, nil, false, 0, 0, {}
 	W.me = H(1)
-	W.nag = nil
+	W.nag, W.lock, W.full = nil, nil, false
 	W.cams, W.cam_sees, W.cam_broken, W.off = {}, true, false, false
 	W.grab, W.stab, W.foe, W.punch, W.blade, W.gun = nil, nil, nil, false, false, false
 end
@@ -40,6 +40,8 @@ N["PLAYER::_GET_PARTNER_PED"] = function() return W.partner or string.rep("\0", 
 N["WEAPON::_IS_PED_CURRENT_WEAPON_SILENCED"] = function() return W.silenced end
 N["PED::IS_PED_SHOOTING"] = function() return W.firing end
 N["PLAYER::GET_ENTITY_PLAYER_IS_FREE_AIMING_AT"] = function(_, b) if W.aim then buffer.writestring(b, 0, W.aim) return true end return false end
+N["PLAYER::GET_PLAYER_TARGET_ENTITY"] = function(_, b) if W.lock then buffer.writestring(b, 0, W.lock) return true end return false end
+N["ENTITY::IS_ENTITY_A_PED"] = function(h) return W.peds[h] ~= nil and not W.peds[h].car end
 N["PED::GET_PED_IS_GRAPPLING"] = function() return W.grab ~= nil end
 N["PED::_GET_PED_GRAPPLER"] = function(h) return if W.grab == h then W.me else string.rep("\0", 16) end
 N["PED::GET_PED_IS_BEING_GRAPPLED"] = function(h) return W.grab == h end
@@ -61,6 +63,7 @@ N["ITEMSETS::DESTROY_ITEMSET"] = function() W.open -= 1 end
 N["ENTITY::_GET_ENTITIES_NEAR_POINT"] = function(x, y, _, r, set, kind)
 	if kind == 3 then for _, h in W.cams do table.insert(W.sets[set], h) end return #W.cams end
 	for _, h in W.order do local p = W.peds[h] if p and (p.x - x) ^ 2 + (p.y - y) ^ 2 <= r * r then table.insert(W.sets[set], h) end end
+	if W.full then table.sort(W.sets[set], function(a, b) return W.peds[a].x > W.peds[b].x end) end
 	return #W.sets[set]
 end
 N["MISC::_GET_ENTITY_FROM_ITEM"] = function(i) return W.item[i] end
@@ -77,7 +80,7 @@ vise = {
 	log = function(s) table.insert(W.log, s) end,
 	on_tick = function(f) tick_fn = f end,
 	on_unload = function(f) unload_fn = f end,
-	events = { on = function(_, f) config_fn = f end },
+	events = { on = function(n, f) if n == "contractor_heat" then W_heat = f else config_fn = f end end },
 	native = {
 		available = function() return true end,
 		handle_valid = function(h) return type(h) == "string" and #h == 16 and h ~= string.rep("\0", 16) end,

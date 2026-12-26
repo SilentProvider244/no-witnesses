@@ -49,7 +49,8 @@ local victim_until = 0.0
 local quiet_at = -1000.0
 local quiet_open = false -- a clean shot whose traces are still to be removed
 local loud_at = -1000.0
-local wanted_before = 0
+local wanted_before = -1 -- stars one tick ago, -1 unknown
+local given_at = -1000.0 -- another mod is about to set stars
 local witnesses: { string } = {}
 local witness_until = -1000.0
 local was_shooting = false
@@ -148,6 +149,7 @@ local function pause()
     victim = nil
     seers = {}
     aimed = nil
+    wanted_before = -1 -- whatever is there when the mod carries on was there before
 end
 local function reset()
     pause()
@@ -168,25 +170,38 @@ local function may_run(ped: string): (boolean, boolean)
     return true, not yes("PED::IS_PED_IN_ANY_VEHICLE", "h,b,b,b->b", ped, false, false, false)
 end
 
-local function near(x: number, y: number, z: number, radius: number): { string }
-    local out: { string } = {}
+local CROWD = 80 -- the most people read from one query
+local function collect(x: number, y: number, z: number, radius: number, out: { string }, known: { [string]: boolean }): boolean
     local okc, set = call("ITEMSETS::CREATE_ITEMSET", "b->i32", true)
     if not okc or type(set) ~= "number" then
-        return out
+        return false
     end
+    local full = false
     if call("ENTITY::_GET_ENTITIES_NEAR_POINT", "v3,f32,i32,i32->i32", x, y, z, radius, set, PEDS) then
         local oks, size = call("ITEMSETS::GET_ITEMSET_SIZE", "i32->i32", set)
-        for i = 0, math.min(if oks and type(size) == "number" then size else 0, 80) - 1 do
+        local count = if oks and type(size) == "number" then size else 0
+        full = count >= CROWD
+        for i = 0, math.min(count, CROWD) - 1 do
             local oki, item = call("ITEMSETS::GET_INDEXED_ITEM_IN_ITEMSET", "i32,i32->i32", i, set)
             if oki then
                 local okp, ped = call("MISC::_GET_PED_FROM_INDEXED_ITEM", "i32->h", item)
-                if okp and valid(ped) then
+                if okp and valid(ped) and not known[ped] then
+                    known[ped] = true
                     table.insert(out, ped)
                 end
             end
         end
     end
     call("ITEMSETS::DESTROY_ITEMSET", "i32->", set)
+    return full
+end
+local function near(x: number, y: number, z: number, radius: number): { string }
+    local out: { string } = {}
+    local known: { [string]: boolean } = {}
+    -- In a crowd one query leaves people out: look again closer in, so nobody beside you is missed.
+    if collect(x, y, z, radius, out, known) and collect(x, y, z, radius * 0.5, out, known) then
+        collect(x, y, z, radius * 0.25, out, known)
+    end
     return out
 end
 
@@ -465,15 +480,24 @@ local function blade(player: string): boolean
         and yes("WEAPON::IS_WEAPON_MELEE_WEAPON", "u32->b", buffer.readu32(weapon_buf, 0))
 end
 
+-- Not a car or a lamp.
+local function person(entity: any): boolean
+    return valid(entity) and yes("ENTITY::IS_ENTITY_A_PED", "h->b", entity)
+end
 local function sample_target(player: string, firing: boolean)
     buffer.fill(target_buf, 0, 0)
     local found: any = nil
     if yes("PLAYER::GET_ENTITY_PLAYER_IS_FREE_AIMING_AT", "i32,buf->b", 0, target_buf) then
         found = buffer.readstring(target_buf, 0, 16)
+    elseif yes("PLAYER::GET_PLAYER_TARGET_ENTITY", "i32,buf->b", 0, target_buf) then
+        found = buffer.readstring(target_buf, 0, 16) -- what the controller's aim assist locks on to
     end
-    if not valid(found) and firing then
+    if not person(found) and firing then
         local ok, ped = call("PED::GET_CURRENT_TARGET_FOR_PED", "h->h", player)
         found = if ok then ped else nil
+    end
+    if not person(found) then
+        found = nil
     end
     if valid(found) then
         if found ~= aimed then
@@ -717,7 +741,7 @@ local function step_finder(f: Finder, player: string, x: number, y: number, z: n
 end
 -- Whether anything but the body itself points to you.
 local function suspected(player: string, x: number, y: number, z: number): boolean
-    if next(alarm) ~= nil or #witnesses > 0 or clock - loud_at < LOUD or clock - filmed_at < 240 or clock - seen_at < 240 or clock - attack_at < WINDOW or clock - report_at < 10 or clock - scene_seen_at < 10 then
+    if next(alarm) ~= nil or #witnesses > 0 or clock - loud_at < LOUD or clock - filmed_at < 240 or clock - seen_at < 240 or clock - attack_at < WINDOW or clock - report_at < 10 or clock - given_at < 10 or clock - scene_seen_at < 10 then
         return true
     end
     if finder ~= nil and finder.known then
@@ -924,13 +948,15 @@ local function tick(dt: number)
         acted = true
     end
     if foe ~= nil and foe ~= victim and not down(foe) then
-        if aimed == nil then
+        if aimed == nil or striking then
             aimed, aimed_until = foe, clock + 0.3
         end
         if striking then
             victim = foe
             by_hand[foe] = true
-            hit_first[foe] = clock
+            if hit_first[foe] == nil then
+                hit_first[foe] = clock -- letting go and starting over buys no more time
+            end
             act(ped, true)
             acted = true
         end
@@ -957,7 +983,7 @@ local function tick(dt: number)
     was_shooting = firing
 
     -- Stars out of nowhere: none before the shot, a clean shot just now, still nobody in sight.
-    if wanted > 0 and wanted_before == 0 and recent and #seers == 0 and next(alarm) == nil and clock - loud_at > LOUD then
+    if wanted > 0 and wanted_before == 0 and recent and #seers == 0 and next(alarm) == nil and clock - loud_at > LOUD and clock - given_at > 2.0 then
         if clock - clear_at >= 0.2 then
             clear_at = clock
             cleared += 1
@@ -1005,6 +1031,11 @@ end)
 
 local events = (vise :: any).events
 if type(events) == "table" and type(events.on) == "function" then
+    -- The Contractor says so right before it sets stars of its own: they stay.
+    pcall(events.on, "contractor_heat", function()
+        given_at = clock
+        forget_shot()
+    end)
     pcall(events.on, "no_witnesses:config", function(data: any)
         if type(data) ~= "table" then
             return

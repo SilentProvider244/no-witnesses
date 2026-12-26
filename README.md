@@ -11,7 +11,7 @@ A quiet kill that nobody sees brings no wanted level, not even when it is a poli
 
 Walls count, and so does which way people are looking. A target that survives is a witness too, and so is one you fight openly. The mod is off in missions, cutscenes and vehicles, and it never touches stars you already had.
 
-Cameras are recognised by their model, up to 30 m away and with a clear line to you, whichever way they point.
+Cameras are recognised by their model, up to 30 m away and with a clear line to you, whichever way they point. Stars The Contractor sets for a job stay.
 
 > **This mod is designed to work on a NON-OFFICIAL port of GTA VI on PC.**
 > It may be unstable or not work properly.
