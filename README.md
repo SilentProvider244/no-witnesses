@@ -8,12 +8,16 @@ A quiet kill that nobody sees brings no wanted level, not even when it is a poli
 
 Walls count, and so does which way people are looking. A target that survives is a witness too, and so is one you fight openly. The mod is off in missions, cutscenes and vehicles, and it never touches stars you already had.
 
-Not in this version: police finding a body and searching the area.
+Not in this version: security cameras (the mod only looks at people, so a camera that recorded you can still bring stars) and police finding a body and searching the area.
 
 > **This mod is designed to work on a NON-OFFICIAL port of GTA VI on PC.**
 > It may be unstable or not work properly.
 >
 > This mod contains no files belonging to Rockstar Games, no port or files required for a port, and no bypassing of anti-piracy protections.
+
+## Install
+
+Download the zip from [Releases](https://github.com/burhan522/no-witnesses/releases), unpack it into PengVIn's `mods` folder and switch the mod on. VISE has to be installed too.
 
 ## Settings
 
