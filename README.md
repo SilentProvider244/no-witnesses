@@ -4,6 +4,7 @@ A quiet kill that nobody sees brings no wanted level, not even when it is a poli
 
 - **Nobody but your target sees you:** nothing happens.
 - **Someone sees you:** the game decides as always. If you silence every witness before the report goes out, it stays quiet.
+- **An officer fights back:** he calls it in after about six seconds, also when you have run off by then. Stop him in time and it stays quiet.
 - **You shoot loudly:** stars as always.
 
 Walls count, and so does which way people are looking. A target that survives is a witness too, and so is one you fight openly. The mod is off in missions, cutscenes and vehicles, and it never touches stars you already had.
