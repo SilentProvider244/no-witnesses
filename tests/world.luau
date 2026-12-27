@@ -67,7 +67,7 @@ N["ENTITY::_GET_ENTITIES_NEAR_POINT"] = function(x, y, _, r, set, kind)
 	return #W.sets[set]
 end
 N["MISC::_GET_ENTITY_FROM_ITEM"] = function(i) return W.item[i] end
-N["ENTITY::GET_ENTITY_MODEL"] = function(h) return if h == H(200) then "0x000000000000A04A" else "0x0000000000000001" end
+N["ENTITY::GET_ENTITY_MODEL"] = function(h) return if h == H(200) then "0x000000000000A04A" elseif W.hulk and h == W.me then "0xFFFFcs_kyle_monster" else "0x0000000000000001" end
 N["OBJECT::HAS_OBJECT_BEEN_BROKEN"] = function(h, b) assert(b == false) return W.cam_broken end
 N["OBJECT::_HAS_OBJECT_BEEN_DAMAGED"] = function() return W.cam_broken end
 N["PLAYER::GET_TIME_SINCE_PLAYER_HIT_PED"] = function(p) assert(p == 0) return if W.ran_over then (W.t - W.ran_over) * 1000 else -1 end
@@ -84,7 +84,7 @@ vise = {
 	log = function(s) table.insert(W.log, s) end,
 	on_tick = function(f) tick_fn = f end,
 	on_unload = function(f) unload_fn = f end,
-	events = { on = function(n, f) if n == "contractor_heat" then W_heat = f else config_fn = f end end },
+	events = { on = function(n, f) if n == "contractor_heat" then W_heat = f elseif n == "ironman:state" then W_suit = f else config_fn = f end end, emit = function() end },
 	native = {
 		available = function() return true end,
 		handle_valid = function(h) return type(h) == "string" and #h == 16 and h ~= string.rep("\0", 16) end,

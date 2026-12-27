@@ -1,5 +1,5 @@
 --!strict
--- No Witnesses 0.3.3, SilentProvider244, GPL-3.0-or-later.
+-- No Witnesses 0.3.4, SilentProvider244, GPL-3.0-or-later.
 -- The game already lets people report what they saw. What it lacks is the case where nobody did: a
 -- silent kill of an officer brings stars at once. While you hold a silenced weapon or go for someone
 -- with your hands or a blade, and nobody but your target sees you, this script takes you out of the game's own witness check. As soon as
@@ -16,6 +16,7 @@ for _, name in { "_01a", "_01b", "_02a", "_03a", "_04a", "_04b", "_05a", "_06a",
 end
 camera_models[vise.mm3_64("prop_am_cctv_camprison_01a")] = true
 camera_models[vise.mm3_64("le_led_cctv_camera_02a")] = true
+local HULK = vise.mm3_64("cs_kyle_monster") -- the body Hulk Mode puts you in
 local SCAN = 0.15 -- seconds between two looks at the people around you
 local WINDOW = 3.0 -- a silenced shot counts as "just now" for this long
 local LOUD = 60.0 -- after a loud shot nothing is taken back for this long
@@ -88,6 +89,8 @@ local rose_fighting = false -- an officer was already fighting you then
 local was_on = false
 local scene_seen_at = -1000.0 -- an officer last saw you with a gun out or at the body
 local free = false -- no mission or cutscene, you are up
+local suit = false -- the Iron Man mod says its suit is on
+local super = false -- Iron Man or the Hulk right now: nothing you do is quiet
 local cleared = 0
 local clear_at = -1000.0
 local warned: { [string]: boolean } = {}
@@ -172,7 +175,14 @@ local function may_run(ped: string): (boolean, boolean)
     if yes("ANIMSCENE::_IS_CUTSCENE_PLAYING", "->b") or down(ped) then
         return false, false
     end
-    return true, not yes("PED::IS_PED_IN_ANY_VEHICLE", "h,b,b,b->b", ped, false, false, false)
+    return true, not super and not yes("PED::IS_PED_IN_ANY_VEHICLE", "h,b,b,b->b", ped, false, false, false)
+end
+local function has_powers(ped: string): boolean
+    if suit then
+        return true
+    end
+    local ok, model = call("ENTITY::GET_ENTITY_MODEL", "h->u64", ped)
+    return ok and model == HULK
 end
 
 local CROWD = 80 -- the most people read from one query
@@ -937,12 +947,17 @@ local function tick(dt: number)
     end
     if clock >= next_state then
         next_state = clock + 0.5
+        super = has_powers(ped)
+        if super then
+            loud_at = clock
+            noise_at = clock
+        end
         watch_stars(ped)
         local can, now = may_run(ped)
         free = can
         if now ~= allowed then
             allowed = now
-            detail(if now then "active" else "paused: mission, cutscene, vehicle or down")
+            detail(if now then "active" else "paused: mission, cutscene, vehicle, superpowers or down")
         end
         if not free then
             drop_scene(ped)
@@ -1092,6 +1107,13 @@ if type(events) == "table" and type(events.on) == "function" then
         given_at = clock
         forget_shot()
     end)
+    -- Repulsors and missiles are no silenced weapon: the witnesses are left alone while the suit is on.
+    pcall(events.on, "ironman:state", function(p: any)
+        if type(p) == "table" and type(p.on) == "boolean" then
+            suit = p.on
+            next_state = 0.0
+        end
+    end)
     pcall(events.on, "no_witnesses:config", function(data: any)
         if type(data) ~= "table" then
             return
@@ -1123,5 +1145,6 @@ if type(events) == "table" and type(events.on) == "function" then
             settings.sight = math.clamp(data.sight, 20, 100)
         end
     end)
+    pcall(events.emit, "ironman:ask", {})
 end
-say("0.3.3 ready")
+say("0.3.4 ready")
