@@ -7,7 +7,7 @@ local function fresh()
 	W.t, W.px, W.tasks, W.wanted, W.peds, W.sets, W.log, W.hidden, W.order = 0, 0, {}, 0, {}, {}, {}, {}, {}
 	W.mission, W.vehicle, W.silenced, W.firing, W.aim, W.insist, W.discards, W.clears, W.reports = false, false, true, false, nil, false, 0, 0, {}
 	W.me = H(1)
-	W.nag, W.lock, W.full = nil, nil, false
+	W.nag, W.lock, W.full, W.ran_over = nil, nil, false, nil
 	W.cams, W.cam_sees, W.cam_broken, W.off = {}, true, false, false
 	W.grab, W.stab, W.foe, W.punch, W.blade, W.gun = nil, nil, nil, false, false, false
 end
@@ -67,16 +67,20 @@ N["ENTITY::_GET_ENTITIES_NEAR_POINT"] = function(x, y, _, r, set, kind)
 	return #W.sets[set]
 end
 N["MISC::_GET_ENTITY_FROM_ITEM"] = function(i) return W.item[i] end
-N["ENTITY::GET_ENTITY_MODEL"] = function(h) return if h == H(200) then 4711 else 1 end
+N["ENTITY::GET_ENTITY_MODEL"] = function(h) return if h == H(200) then "0x000000000000A04A" else "0x0000000000000001" end
 N["OBJECT::HAS_OBJECT_BEEN_BROKEN"] = function(h, b) assert(b == false) return W.cam_broken end
 N["OBJECT::_HAS_OBJECT_BEEN_DAMAGED"] = function() return W.cam_broken end
+N["PLAYER::GET_TIME_SINCE_PLAYER_HIT_PED"] = function(p) assert(p == 0) return if W.ran_over then (W.t - W.ran_over) * 1000 else -1 end
+N["PLAYER::GET_TIME_SINCE_PLAYER_HIT_VEHICLE"] = function(p) assert(p == 0) return -1 end
+N["PED::IS_PED_DOING_DRIVEBY"] = function() return false end
 N["PLAYER::_IS_WANTED_LEVEL_DISABLED"] = function() return W.off == true end
 N["ITEMSETS::GET_ITEMSET_SIZE"] = function(s) return #W.sets[s] end
 N["ITEMSETS::GET_INDEXED_ITEM_IN_ITEMSET"] = function(i, s) W.item = W.sets[s] return i + 1 end
 N["MISC::_GET_PED_FROM_INDEXED_ITEM"] = function(i) return W.item[i] end
 
 vise = {
-	joaat = function(s) return if s == "prop_am_cctv_camera_04a" then 4711 else #s * 1000 + string.byte(s, #s - 1) * 10 + string.byte(s, #s) end,
+	joaat = function() return 4711 end,
+	mm3_64 = function(s) return if s == "prop_am_cctv_camera_04a" then "0x000000000000A04A" else "0xFFFF" .. s end,
 	log = function(s) table.insert(W.log, s) end,
 	on_tick = function(f) tick_fn = f end,
 	on_unload = function(f) unload_fn = f end,
@@ -84,7 +88,7 @@ vise = {
 	native = {
 		available = function() return true end,
 		handle_valid = function(h) return type(h) == "string" and #h == 16 and h ~= string.rep("\0", 16) end,
-		call = function(name, _, ...) local f = N[name] if not f then error("unknown command " .. name) end return f(...) end,
+		call = function(name, sig, ...) if name == "ENTITY::GET_ENTITY_MODEL" then assert(sig == "h->u64") end local f = N[name] if not f then error("unknown command " .. name) end return f(...) end,
 	},
 }
 local function run(sec)
