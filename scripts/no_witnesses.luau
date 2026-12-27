@@ -1,5 +1,5 @@
 --!strict
--- No Witnesses 0.3.2, SilentProvider244, GPL-3.0-or-later.
+-- No Witnesses 0.3.3, SilentProvider244, GPL-3.0-or-later.
 -- The game already lets people report what they saw. What it lacks is the case where nobody did: a
 -- silent kill of an officer brings stars at once. While you hold a silenced weapon or go for someone
 -- with your hands or a blade, and nobody but your target sees you, this script takes you out of the game's own witness check. As soon as
@@ -15,6 +15,7 @@ for _, name in { "_01a", "_01b", "_02a", "_03a", "_04a", "_04b", "_05a", "_06a",
     camera_models[vise.mm3_64("prop_am_cctv_camera" .. name)] = true
 end
 camera_models[vise.mm3_64("prop_am_cctv_camprison_01a")] = true
+camera_models[vise.mm3_64("le_led_cctv_camera_02a")] = true
 local SCAN = 0.15 -- seconds between two looks at the people around you
 local WINDOW = 3.0 -- a silenced shot counts as "just now" for this long
 local LOUD = 60.0 -- after a loud shot nothing is taken back for this long
@@ -322,24 +323,17 @@ local function camera_works(cam: string): boolean
         and not yes("OBJECT::HAS_OBJECT_BEEN_BROKEN", "h,b->b", cam, false)
         and not yes("OBJECT::_HAS_OBJECT_BEEN_DAMAGED", "h->b", cam)
 end
-local function find_cameras(player: string)
-    next_cameras = clock + 1.0
-    if clock - models_at > 60 then
-        models_at = clock
-        is_camera = {}
-    end
-    cameras = {}
-    local ok, x, y, z = call("ENTITY::GET_ENTITY_COORDS", "h,b->v3", player, true)
-    if not ok or type(x) ~= "number" then
-        return
-    end
+-- False when there were more objects than one query is read for.
+local function collect_cameras(x: number, y: number, z: number, radius: number): boolean
     local okc, set = call("ITEMSETS::CREATE_ITEMSET", "b->i32", true)
     if not okc or set == nil then
-        return
+        return true
     end
-    if call("ENTITY::_GET_ENTITIES_NEAR_POINT", "v3,f32,i32,i32->i32", x, y, z, CAMERA_SIGHT, set, OBJECTS) then
+    local count = 0
+    if call("ENTITY::_GET_ENTITIES_NEAR_POINT", "v3,f32,i32,i32->i32", x, y, z, radius, set, OBJECTS) then
         local oks, size = call("ITEMSETS::GET_ITEMSET_SIZE", "i32->i32", set)
-        for i = 0, math.min(if oks and type(size) == "number" then size else 0, 400) - 1 do
+        count = if oks and type(size) == "number" then size else 0
+        for i = 0, math.min(count, 400) - 1 do
             local oki, item = call("ITEMSETS::GET_INDEXED_ITEM_IN_ITEMSET", "i32,i32->i32", i, set)
             local oke, ent = false, nil :: any
             if oki and item ~= nil then
@@ -352,13 +346,29 @@ local function find_cameras(player: string)
                     known = okm and type(model) == "string" and camera_models[model] == true
                     is_camera[ent] = known
                 end
-                if known and #cameras < 8 then
+                if known and #cameras < 8 and table.find(cameras, ent) == nil then
                     table.insert(cameras, ent)
                 end
             end
         end
     end
     call("ITEMSETS::DESTROY_ITEMSET", "i32->", set)
+    return count < 400
+end
+local function find_cameras(player: string)
+    next_cameras = clock + 1.0
+    if clock - models_at > 60 then
+        models_at = clock
+        is_camera = {}
+    end
+    cameras = {}
+    local ok, x, y, z = call("ENTITY::GET_ENTITY_COORDS", "h,b->v3", player, true)
+    if not ok or type(x) ~= "number" then
+        return
+    end
+    if not collect_cameras(x, y, z, CAMERA_SIGHT) then
+        collect_cameras(x, y, z, CAMERA_SIGHT * 0.5)
+    end
     if #cameras ~= cameras_told then
         cameras_told = #cameras
         local text = string.format("%d camera(s) near", #cameras)
@@ -446,6 +456,9 @@ local function look(player: string)
         end
     end
     seers = out
+    if #out > 0 and wanted_before == 0 and clock - attack_at < AFTER then
+        seen_at = clock -- also somebody who only turned round after the attack: stars may come from them
+    end
     filmed = on_camera(player)
     for ped, first in hit_first do
         if clock - first > WITNESS_TIME then
@@ -508,6 +521,9 @@ local function sample_target(player: string, firing: boolean)
         found = if ok then ped else nil
     end
     if not person(found) then
+        if table.find(cameras, found) ~= nil then
+            aimed = nil -- on to a camera: whoever you aimed at before is not the target now
+        end
         found = nil
     end
     if valid(found) then
@@ -803,15 +819,8 @@ local function body_only(player: string): boolean
     if x == nil then
         return false
     end
-    local close = search ~= nil or finder ~= nil
-    for _, body in bodies do
-        if close then
-            break
-        end
-        local bx, by, bz = place(body.ped)
-        close = bx ~= nil and apart(bx, by, bz, x, y, z) < 60
-    end
-    if not close or suspected(player, x, y, z) then
+    -- Only once an officer has found it: a body nobody knows of brings no stars.
+    if search == nil and finder == nil or suspected(player, x, y, z) then
         return false
     end
     call("PLAYER::CLEAR_PLAYER_WANTED_LEVEL", "h->", player)
@@ -1091,10 +1100,18 @@ if type(events) == "table" and type(events.on) == "function" then
             settings.enabled = data.enabled
         end
         if type(data.bodies) == "boolean" then
-            settings.bodies = data.bodies
-            if not data.bodies and (search ~= nil or finder ~= nil or #bodies > 0) then
-                drop_scene(me)
+            if data.bodies ~= settings.bodies then
+                if search ~= nil or finder ~= nil or #bodies > 0 then
+                    drop_scene(me)
+                end
+                -- What was there before the switch stays as it is.
+                level_before = -1
+                rose_at = -1000.0
+                for ped in hit_first do
+                    known_body[ped] = true
+                end
             end
+            settings.bodies = data.bodies
         end
         if type(data.cameras) == "boolean" then
             settings.cameras = data.cameras
@@ -1107,4 +1124,4 @@ if type(events) == "table" and type(events.on) == "function" then
         end
     end)
 end
-say("0.3.2 ready")
+say("0.3.3 ready")

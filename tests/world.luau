@@ -8,7 +8,7 @@ local function fresh()
 	W.mission, W.vehicle, W.silenced, W.firing, W.aim, W.insist, W.discards, W.clears, W.reports = false, false, true, false, nil, false, 0, 0, {}
 	W.me = H(1)
 	W.nag, W.lock, W.full, W.ran_over = nil, nil, false, nil
-	W.cams, W.cam_sees, W.cam_broken, W.off = {}, true, false, false
+	W.cams, W.cam_sees, W.cam_broken, W.off, W.cam_near = {}, true, false, false, nil
 	W.grab, W.stab, W.foe, W.punch, W.blade, W.gun = nil, nil, nil, false, false, false
 end
 fresh()
@@ -61,7 +61,7 @@ N["LAW::_SUPPRESS_WITNESSES_FOR_PED"] = function(h, on) W.hidden[h] = on or nil 
 N["ITEMSETS::CREATE_ITEMSET"] = function() W.open = (W.open or 0) + 1 table.insert(W.sets, {}) return #W.sets end
 N["ITEMSETS::DESTROY_ITEMSET"] = function() W.open -= 1 end
 N["ENTITY::_GET_ENTITIES_NEAR_POINT"] = function(x, y, _, r, set, kind)
-	if kind == 3 then for _, h in W.cams do table.insert(W.sets[set], h) end return #W.cams end
+	if kind == 3 then for _, h in (if r < 30 and W.cam_near then W.cam_near else W.cams) do table.insert(W.sets[set], h) end return #W.sets[set] end
 	for _, h in W.order do local p = W.peds[h] if p and (p.x - x) ^ 2 + (p.y - y) ^ 2 <= r * r then table.insert(W.sets[set], h) end end
 	if W.full then table.sort(W.sets[set], function(a, b) return W.peds[a].x > W.peds[b].x end) end
 	return #W.sets[set]

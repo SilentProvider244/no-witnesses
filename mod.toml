@@ -1,5 +1,5 @@
 name = "No Witnesses"
-version = "0.3.2"
+version = "0.3.3"
 author = "SilentProvider244"
 description = "Quiet kills that nobody sees bring no wanted level, police officers included: silenced weapon, knife, hands or a grab from behind. If someone sees you, everything works as usual."
 library = "libno_witnesses.so"
