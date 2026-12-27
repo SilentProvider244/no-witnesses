@@ -9,7 +9,7 @@ A quiet kill that nobody sees brings no wanted level, not even when it is a poli
 - **A security camera sees you:** the game decides as always, and breaking the camera afterwards does not help. Shoot it before and it counts for nothing.
 - **You shoot loudly:** stars as always.
 
-Walls count, and so does which way people are looking. A target that survives is a witness too, and so is one you fight openly. The mod is off in missions, cutscenes and vehicles, and while you are Iron Man or the Hulk, and it never touches stars you already had.
+Walls count, and so does which way people are looking. A target that survives is a witness too, and so is one you fight openly. The mod is off in missions, cutscenes and vehicles, and while you are Iron Man or the Hulk (for up to a minute after that no stars are taken back), and it never touches stars you already had.
 
 Cameras are recognised by their model, up to 30 m away and with a clear line to you, whichever way they point. Stars The Contractor sets for a job stay.
 

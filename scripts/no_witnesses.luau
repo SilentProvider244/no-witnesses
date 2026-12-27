@@ -82,6 +82,7 @@ local stars_told = 0
 local stars_off = false
 local scene_cleared = 0
 local scene_clear_at = -1000.0
+local late_at = -1000.0 -- when somebody not on the list of witnesses last saw you after an attack
 local seen_at = -1000.0 -- the last attack somebody saw and could still report
 local level_before = -1 -- stars one frame ago, -1 unknown
 local rose_at = -1000.0 -- when they last came up from none
@@ -468,6 +469,13 @@ local function look(player: string)
     seers = out
     if #out > 0 and wanted_before == 0 and clock - attack_at < AFTER then
         seen_at = clock -- also somebody who only turned round after the attack: stars may come from them
+        if clock - attack_at < WINDOW then
+            for _, ped in out do
+                add_witness(ped) -- caught you at it, even if they look away again
+            end
+        else
+            late_at = clock
+        end
     end
     filmed = on_camera(player)
     for ped, first in hit_first do
@@ -526,7 +534,7 @@ local function sample_target(player: string, firing: boolean)
     elseif yes("PLAYER::GET_PLAYER_TARGET_ENTITY", "i32,buf->b", 0, target_buf) then
         found = buffer.readstring(target_buf, 0, 16) -- what the controller's aim assist locks on to
     end
-    if not person(found) and firing then
+    if not person(found) and firing and table.find(cameras, found) == nil then
         local ok, ped = call("PED::GET_CURRENT_TARGET_FOR_PED", "h->h", player)
         found = if ok then ped else nil
     end
@@ -631,7 +639,9 @@ local function check_witnesses(player: string, wanted: number)
         witnesses = {}
         quiet_at = clock
         quiet_open = true
-        seen_at = -1000.0
+        if late_at < attack_at then
+            seen_at = -1000.0 -- nobody else came by and saw you
+        end
         discard(player, "every witness is down before a report")
     end
 end
@@ -1054,7 +1064,7 @@ local function tick(dt: number)
     was_shooting = firing
 
     -- Stars out of nowhere: none before the shot, a clean shot just now, still nobody in sight.
-    if wanted > 0 and wanted_before == 0 and recent and #seers == 0 and next(alarm) == nil and clock - loud_at > LOUD and clock - given_at > 2.0 then
+    if wanted > 0 and wanted_before == 0 and recent and #seers == 0 and #witnesses == 0 and next(alarm) == nil and clock - loud_at > LOUD and clock - given_at > 2.0 then
         if clock - clear_at >= 0.2 then
             clear_at = clock
             cleared += 1
@@ -1084,7 +1094,7 @@ local function tick(dt: number)
     check_witnesses(ped, wanted)
     if quiet_open and not recent then
         quiet_open = false
-        if #seers == 0 and next(alarm) == nil and clock - loud_at > LOUD then
+        if #seers == 0 and #witnesses == 0 and next(alarm) == nil and clock - loud_at > LOUD then
             discard(ped, "quiet attack without a witness, forgotten")
         end
     end
