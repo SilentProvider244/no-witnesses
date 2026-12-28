@@ -1,5 +1,5 @@
 --!strict
--- No Witnesses 0.3.4, SilentProvider244, GPL-3.0-or-later.
+-- No Witnesses 0.3.5, SilentProvider244, GPL-3.0-or-later.
 -- The game already lets people report what they saw. What it lacks is the case where nobody did: a
 -- silent kill of an officer brings stars at once. While you hold a silenced weapon or go for someone
 -- with your hands or a blade, and nobody but your target sees you, this script takes you out of the game's own witness check. As soon as
@@ -1157,4 +1157,4 @@ if type(events) == "table" and type(events.on) == "function" then
     end)
     pcall(events.emit, "ironman:ask", {})
 end
-say("0.3.4 ready")
+say("0.3.5 ready")
