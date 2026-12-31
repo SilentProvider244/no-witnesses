@@ -1,5 +1,5 @@
 --!strict
--- No Witnesses 0.3.5, SilentProvider244, GPL-3.0-or-later.
+-- No Witnesses 0.3.6, SilentProvider244, GPL-3.0-or-later.
 -- The game already lets people report what they saw. What it lacks is the case where nobody did: a
 -- silent kill of an officer brings stars at once. While you hold a silenced weapon or go for someone
 -- with your hands or a blade, and nobody but your target sees you, this script takes you out of the game's own witness check. As soon as
@@ -31,6 +31,9 @@ local SCENE = 40.0 -- how close to the body you look suspicious with a gun out
 local SEARCH = 90.0 -- how long they search
 local REACH = 3.5 -- how close a melee target has to be
 local AHEAD = 0.17 -- cosine of 80 degrees: how far to the side people notice you
+local MISSED = 900.0 -- how long the police may miss a dead officer who no longer answers
+local CALL = 20.0 -- a response this close to where he died is about him
+local CLEAR = 20.0 -- and you have to be at least this far from it
 local ZERO = string.rep("\0", 16)
 
 local settings = { enabled = true, sight = 50, bodies = true, cameras = true, log = false }
@@ -67,12 +70,20 @@ local bodies: { { ped: string, at: number } } = {}
 local known_body: { [string]: boolean } = {}
 local body_turn = 0
 local finder: Finder? = nil
+type Missing = { ped: string, x: number, y: number, z: number, at: number, watched: number, tries: number }
+local missing: { Missing } = {} -- officers who died without a witness
+local counted: { [string]: boolean } = {}
+local next_missing = 0.0
+local missing_before = -1 -- stars one frame ago, -1 unknown
+local missing_rose = -1000.0 -- when they came up from none
 local search: Search? = nil
 local next_scene = 0.0
 local cameras: { string } = {}
 local is_camera: { [string]: boolean } = {}
 local models_at = 0.0
 local next_cameras = 0.0
+type Sweep = { set: number, i: number, count: number, x: number, y: number, z: number, half: boolean, found: { string } }
+local sweep: Sweep? = nil -- a look for cameras that is still going on
 local cameras_told = 0
 local camera_met = false -- the first one goes to the log
 local filmed = false -- a camera has you in sight right now
@@ -334,52 +345,63 @@ local function camera_works(cam: string): boolean
         and not yes("OBJECT::HAS_OBJECT_BEEN_BROKEN", "h,b->b", cam, false)
         and not yes("OBJECT::_HAS_OBJECT_BEEN_DAMAGED", "h->b", cam)
 end
--- False when there were more objects than one query is read for.
-local function collect_cameras(x: number, y: number, z: number, radius: number): boolean
+-- There can be hundreds of objects around, so they are read a few per frame.
+local OBJECTS_READ = 400 -- the most from one query
+local OBJECTS_PER_FRAME = 40
+local function drop_sweep()
+    if sweep ~= nil then
+        call("ITEMSETS::DESTROY_ITEMSET", "i32->", sweep.set)
+        sweep = nil
+    end
+end
+local function start_sweep(x: number, y: number, z: number, half: boolean, found: { string })
     local okc, set = call("ITEMSETS::CREATE_ITEMSET", "b->i32", true)
-    if not okc or set == nil then
-        return true
+    if not okc or type(set) ~= "number" then
+        return
     end
     local count = 0
-    if call("ENTITY::_GET_ENTITIES_NEAR_POINT", "v3,f32,i32,i32->i32", x, y, z, radius, set, OBJECTS) then
+    if call("ENTITY::_GET_ENTITIES_NEAR_POINT", "v3,f32,i32,i32->i32", x, y, z, if half then CAMERA_SIGHT * 0.5 else CAMERA_SIGHT, set, OBJECTS) then
         local oks, size = call("ITEMSETS::GET_ITEMSET_SIZE", "i32->i32", set)
         count = if oks and type(size) == "number" then size else 0
-        for i = 0, math.min(count, 400) - 1 do
-            local oki, item = call("ITEMSETS::GET_INDEXED_ITEM_IN_ITEMSET", "i32,i32->i32", i, set)
-            local oke, ent = false, nil :: any
-            if oki and item ~= nil then
-                oke, ent = call("MISC::_GET_ENTITY_FROM_ITEM", "i32->h", item)
+    end
+    sweep = { set = set, i = 0, count = count, x = x, y = y, z = z, half = half, found = found }
+end
+local function read_objects(most: number)
+    local s = sweep
+    if s == nil then
+        return
+    end
+    local last = math.min(s.count, OBJECTS_READ, s.i + most)
+    while s.i < last do
+        local oki, item = call("ITEMSETS::GET_INDEXED_ITEM_IN_ITEMSET", "i32,i32->i32", s.i, s.set)
+        s.i += 1
+        local oke, ent = false, nil :: any
+        if oki and item ~= nil then
+            oke, ent = call("MISC::_GET_ENTITY_FROM_ITEM", "i32->h", item)
+        end
+        if oke and valid(ent) then
+            local known = is_camera[ent]
+            if known == nil then
+                local okm, model = call("ENTITY::GET_ENTITY_MODEL", "h->u64", ent)
+                known = okm and type(model) == "string" and camera_models[model] == true
+                is_camera[ent] = known
             end
-            if oke and valid(ent) then
-                local known = is_camera[ent]
-                if known == nil then
-                    local okm, model = call("ENTITY::GET_ENTITY_MODEL", "h->u64", ent)
-                    known = okm and type(model) == "string" and camera_models[model] == true
-                    is_camera[ent] = known
-                end
-                if known and #cameras < 8 and table.find(cameras, ent) == nil then
-                    table.insert(cameras, ent)
-                end
+            if known and #s.found < 8 and table.find(s.found, ent) == nil then
+                table.insert(s.found, ent)
             end
         end
     end
-    call("ITEMSETS::DESTROY_ITEMSET", "i32->", set)
-    return count < 400
-end
-local function find_cameras(player: string)
-    next_cameras = clock + 1.0
-    if clock - models_at > 60 then
-        models_at = clock
-        is_camera = {}
-    end
-    cameras = {}
-    local ok, x, y, z = call("ENTITY::GET_ENTITY_COORDS", "h,b->v3", player, true)
-    if not ok or type(x) ~= "number" then
+    if s.i < math.min(s.count, OBJECTS_READ) then
         return
     end
-    if not collect_cameras(x, y, z, CAMERA_SIGHT) then
-        collect_cameras(x, y, z, CAMERA_SIGHT * 0.5)
+    drop_sweep()
+    if s.count >= OBJECTS_READ and not s.half then
+        start_sweep(s.x, s.y, s.z, true, s.found) -- more than one query is read for: once more closer in
+        if sweep ~= nil then
+            return
+        end
     end
+    cameras = s.found
     if #cameras ~= cameras_told then
         cameras_told = #cameras
         local text = string.format("%d camera(s) near", #cameras)
@@ -391,12 +413,33 @@ local function find_cameras(player: string)
         end
     end
 end
-local function on_camera(player: string): boolean
+local function find_cameras(player: string)
+    next_cameras = clock + 1.0
+    if clock - models_at > 60 then
+        models_at = clock
+        is_camera = {}
+    end
+    local ok, x, y, z = call("ENTITY::GET_ENTITY_COORDS", "h,b->v3", player, true)
+    if not ok or type(x) ~= "number" then
+        cameras = {}
+        return
+    end
+    drop_sweep()
+    start_sweep(x, y, z, false, {})
+end
+-- During an attack the answer has to be complete at once.
+local function on_camera(player: string, now: boolean?): boolean
     if not settings.cameras then
         return false
     end
+    local stale = clock - next_cameras > 1.0 -- nobody has looked for a while
     if clock >= next_cameras then
         find_cameras(player)
+    end
+    if now or stale then
+        while sweep ~= nil do
+            read_objects(OBJECTS_READ)
+        end
     end
     for _, cam in cameras do
         -- Its origin can lie in the wall it hangs on, so either direction will do.
@@ -441,7 +484,7 @@ local function watch_stars(player: string)
         before, level, ago(report_at), ago(attack_at), ago(noise_at), ago(filmed_at), fighting, if search ~= nil then ", search under way" else ""))
 end
 
-local function look(player: string)
+local function look(player: string, now: boolean?)
     local out: { string } = {}
     local ok, x, y, z = call("ENTITY::GET_ENTITY_COORDS", "h,b->v3", player, true)
     if ok and type(x) == "number" then
@@ -477,7 +520,7 @@ local function look(player: string)
             late_at = clock
         end
     end
-    filmed = on_camera(player)
+    filmed = on_camera(player, now)
     for ped, first in hit_first do
         if clock - first > WITNESS_TIME then
             hit_first[ped] = nil
@@ -575,7 +618,7 @@ local function act(player: string, quiet: boolean)
         hit_first[aimed] = clock
     end
     attack_at = clock
-    look(player)
+    look(player, true)
     if wanted_before > 0 then
         return
     end
@@ -690,6 +733,11 @@ local function drop_scene(player: string?)
     bodies = {}
     known_body = {}
     finder = nil
+    if player ~= nil then -- with stars the rule for missing officers has its own look first
+        missing = {}
+        counted = {}
+        missing_before = -1
+    end
 end
 -- He knows it was you: the report goes out now.
 local function give_away(ped: string)
@@ -932,12 +980,164 @@ local function scene(player: string)
     end
 end
 
+-- An officer who no longer answers his radio is missed after a while, and units are sent to where he
+-- was. That says nothing about who did it. The game keeps the place of its response: stars are taken
+-- back only when it lies where he died, you are somewhere else and nobody saw you there.
+local function collect_missing()
+    for ped in hit_first do
+        if #missing < 12 and not counted[ped] and valid(ped) and down(ped) then
+            counted[ped] = true
+            if yes("PED::_IS_PED_A_COP", "h->b", ped) then
+                local x, y, z = place(ped)
+                if x ~= nil then
+                    table.insert(missing, { ped = ped, x = x, y = y, z = z, at = clock, watched = -1000.0, tries = 0 })
+                end
+            end
+        end
+    end
+end
+-- Somebody who sees you at the place may report something else you do there.
+local function watched_at(player: string, x: number, y: number, z: number): boolean
+    local okp, partner = call("PLAYER::_GET_PARTNER_PED", "->h")
+    for _, ped in near(x, y, z, settings.sight) do
+        if ped ~= player and not (okp and ped == partner) and sees(ped, player, x, y, z) then
+            return true
+        end
+    end
+    return on_camera(player)
+end
+local function fought(player: string, x: number, y: number, z: number): boolean
+    for _, ped in near(x, y, z, 60) do
+        if ped ~= player and yes("PED::_IS_PED_A_COP", "h->b", ped) and not down(ped) and yes("PED::IS_PED_IN_COMBAT", "h,h->b", ped, player) then
+            return true
+        end
+    end
+    return false
+end
+-- Where the game sends its units, if it says so.
+local function response(player: string): (number?, number, number)
+    local ok, id = call("LAW::_GET_WANTED_INCIDENT_FOR_PED", "h,i32,b->i32", player, 0, false)
+    if not ok or type(id) ~= "number" or id < 0 then
+        return nil, 0, 0
+    end
+    local okp, x, y, z = call("LAW::_GET_WANTED_LAW_INCIDENT_POSITION", "i32,b->v3", id, false)
+    if not okp or type(x) ~= "number" or x == 0 and y == 0 and z == 0 then
+        return nil, 0, 0
+    end
+    return x, y, z
+end
+-- nil: the game has not named a place yet.
+local function missed(player: string, level: number): boolean?
+    local x, y, z = place(player)
+    local rx, ry, rz = response(player)
+    if x == nil then
+        return false
+    end
+    if rx == nil then
+        return nil
+    end
+    local best: Missing? = nil
+    local dist = math.huge
+    for _, m in missing do
+        local d = apart(rx, ry, rz, m.x, m.y, m.z)
+        if d < dist then
+            best, dist = m, d
+        end
+    end
+    if best == nil then
+        return false
+    end
+    local away = apart(rx, ry, rz, x, y, z)
+    say(string.format("%d star(s), units sent %.0f m from an officer who died %.0f s ago, you are %.0f m from there", level, dist, clock - best.at, away))
+    if dist > CALL or away < CLEAR or away <= dist or best.tries >= 10 then
+        return false
+    end
+    if seen_at >= best.at - AFTER or filmed_at >= best.at - AFTER or clock - best.watched < 60 or suspected(player, x, y, z) or fought(player, x, y, z) then
+        say("something else may point to you, the game decides")
+        return false
+    end
+    best.tries += 1
+    call("PLAYER::CLEAR_PLAYER_WANTED_LEVEL", "h->", player)
+    call("LAW::_DISCARD_CRIMES_OF_PED", "h->", player)
+    say("they only miss the officer and do not know you: stars taken back")
+    if settings.bodies then
+        for i = #bodies, 1, -1 do
+            local ox, oy, oz = place(bodies[i].ped)
+            if ox == nil or apart(ox, oy, oz, best.x, best.y, best.z) < 60 then
+                table.remove(bodies, i)
+            end
+        end
+        search = { x = best.x, y = best.y, z = best.z, body = best.ped, till = clock + SEARCH, look = 0.0, seen = nil, cops = {}, count = 0 }
+    end
+    return true
+end
+local function miss(player: string)
+    collect_missing()
+    if #missing == 0 then
+        missing_before = -1
+        return
+    end
+    local ok, level = call("PLAYER::GET_PLAYER_WANTED_LEVEL", "h->i32", player)
+    if not ok or type(level) ~= "number" then
+        return
+    end
+    local before = missing_before
+    missing_before = level
+    if level > 0 then
+        if before == 0 then
+            missing_rose = clock
+        end
+        if finder ~= nil or search ~= nil or clock - attack_at < WINDOW then
+            return -- the rules for attacks and for found bodies decide
+        end
+        local back: boolean? = false
+        if clock - missing_rose < 0.5 then
+            back = missed(player, level)
+            if back == nil then
+                return
+            end
+        elseif clock - missing_rose < 1.0 then
+            say("an officer died unseen before these stars, the game names no place for them")
+        end
+        if back then
+            missing_before = 0
+        else
+            missing = {} -- they know more than that
+        end
+        return
+    end
+    if clock < next_missing then
+        return
+    end
+    next_missing = clock + 0.5
+    local x, y, z = place(player)
+    if x == nil then
+        return
+    end
+    local here = false
+    for i = #missing, 1, -1 do
+        if clock - missing[i].at > MISSED then
+            table.remove(missing, i)
+        elseif apart(x, y, z, missing[i].x, missing[i].y, missing[i].z) < 25 then
+            here = true
+        end
+    end
+    if here and watched_at(player, x, y, z) then
+        for _, m in missing do
+            if apart(x, y, z, m.x, m.y, m.z) < 25 then
+                m.watched = clock
+            end
+        end
+    end
+end
+
 local function tick(dt: number)
     clock += if dt == dt and dt > 0 then math.min(dt, 0.25) else 0.016
     if not settings.enabled or not vise.native.available() then
         if was_on then
             was_on = false
             reset()
+            drop_sweep()
             drop_scene(me)
             level_before = -1 -- stars you have when it comes back on were there before
             rose_at = -1000.0
@@ -945,6 +1145,7 @@ local function tick(dt: number)
         return
     end
     was_on = true
+    read_objects(OBJECTS_PER_FRAME)
     local ok, ped = call("PLAYER::PLAYER_PED_ID", "->h")
     if not ok or not valid(ped) then
         return
@@ -974,8 +1175,12 @@ local function tick(dt: number)
             reset()
         elseif not allowed then
             collect_bodies()
+            collect_missing()
             pause()
         end
+    end
+    if free then
+        miss(ped)
     end
     if free and settings.bodies then
         scene(ped)
@@ -1106,6 +1311,8 @@ vise.on_tick(tick)
 vise.on_unload(function()
     drop_scene(me)
     reset()
+    drop_sweep()
+    next_cameras = 0.0
     seen_at = -1000.0
     filmed_at = -1000.0
 end)
@@ -1157,4 +1364,4 @@ if type(events) == "table" and type(events.on) == "function" then
     end)
     pcall(events.emit, "ironman:ask", {})
 end
-say("0.3.5 ready")
+say("0.3.6 ready")

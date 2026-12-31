@@ -7,6 +7,7 @@ local function fresh()
 	W.t, W.px, W.tasks, W.wanted, W.peds, W.sets, W.log, W.hidden, W.order = 0, 0, {}, 0, {}, {}, {}, {}, {}
 	W.mission, W.vehicle, W.silenced, W.firing, W.aim, W.insist, W.discards, W.clears, W.reports = false, false, true, false, nil, false, 0, 0, {}
 	W.me = H(1)
+	W.inc, W.inc_at, W.flags = nil, nil, nil
 	W.nag, W.lock, W.full, W.ran_over = nil, nil, false, nil
 	W.cams, W.cam_sees, W.cam_broken, W.off, W.cam_near = {}, true, false, false, nil
 	W.grab, W.stab, W.foe, W.punch, W.blade, W.gun = nil, nil, nil, false, false, false
@@ -52,6 +53,9 @@ N["WEAPON::GET_CURRENT_PED_WEAPON"] = function(_, b) buffer.writeu32(b, 0, if W.
 N["WEAPON::IS_PED_ARMED"] = function(_, f) assert(f == 4) return W.gun == true end
 N["WEAPON::IS_WEAPON_MELEE_WEAPON"] = function(w) return w == 7 end
 N["PED::GET_CURRENT_TARGET_FOR_PED"] = function() return W.aim or string.rep("\0", 16) end
+-- The game keeps the place of its response; without one there is no incident.
+N["LAW::_GET_WANTED_INCIDENT_FOR_PED"] = function(h, slot, b) assert(h == W.me and slot == 0 and b == false) return if W.inc and W.wanted > 0 and W.t >= (W.inc_at or 0) then 77 else -1 end
+N["LAW::_GET_WANTED_LAW_INCIDENT_POSITION"] = function(id, b) assert(id == 77 and b == false) return W.inc, 0, 0 end
 N["PLAYER::GET_PLAYER_WANTED_LEVEL"] = function() return W.wanted end
 N["PLAYER::CLEAR_PLAYER_WANTED_LEVEL"] = function() W.wanted = 0 W.clears += 1 end
 N["PED::IS_PED_IN_COMBAT"] = function(h, t) assert(t == W.me) return W.peds[h].fights == true end
