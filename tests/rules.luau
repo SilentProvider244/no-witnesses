@@ -545,6 +545,9 @@ end)
 test("a gun in the hand is no hindrance as long as it points at nobody", function()
 	local w = seen_kill() W.silenced = true walk_to(w) run(0.5) assert(W.prompt) W.aim = w.h run(0.3) assert(not W.prompt) run(1.2) assert(said("keeps quiet (gun)") and none_deaf() and W.tasks[w.h] == "cower") W.aim = nil
 end)
+test("aim assist on the controller is aiming too", function()
+	local w = seen_kill() W.silenced = true walk_to(w) W.lock = w.h run(0.3) assert(not W.prompt) run(1.2) W.lock = nil assert(said("keeps quiet (gun)") and W.tasks[w.h] == "cower")
+end)
 test("nobody stays deaf: car, mission, stars, loud shot, switched off, script gone", function()
 	for i, f in { function() W.vehicle = true end, function() W.mission = true end, function() W.wanted = 2 end, function() W.gun = true W.firing = true end, function() config_fn({ talk = false }) end, function() unload_fn() end } do
 		local w = seen_kill() W.reports = {} put_away() walk_to(w) run(0.5) assert(W.deaf[w.h], "not waiting " .. i) f() run(1) assert(none_deaf(), "deaf " .. i)

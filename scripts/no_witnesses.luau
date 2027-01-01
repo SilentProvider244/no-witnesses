@@ -1053,7 +1053,13 @@ local function talk(player: string, armed: boolean)
         return
     end
     -- A gun in the hand is no threat until it points at them: then it is one, otherwise you have come to talk.
-    local aiming = armed and yes("PLAYER::IS_PLAYER_FREE_AIMING", "i32->b", 0)
+    -- With the controller's aim assist the game may not call it free aiming, so its target counts as well.
+    buffer.fill(target_buf, 0, 0)
+    local aiming = armed
+        and (
+            yes("PLAYER::IS_PLAYER_FREE_AIMING", "i32->b", 0)
+            or yes("PLAYER::GET_PLAYER_TARGET_ENTITY", "i32,buf->b", 0, target_buf) and person(buffer.readstring(target_buf, 0, 16))
+        )
     if aiming then
         drop_offer()
         talks.because("you are aiming")
