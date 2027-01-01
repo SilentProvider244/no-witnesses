@@ -61,6 +61,7 @@ local witnesses: { string } = {}
 local witness_until = -1000.0
 local was_shooting = false
 local attack_at = -1000.0 -- your last quiet attack
+local alarm_told = -1000.0
 local alarm: { [string]: number } = {} -- officers fighting you after it -> since when
 local report_at = -1000.0
 local report_tries = 0
@@ -142,12 +143,14 @@ end
 local talks = {
     GUN = 8.0, AIM = 1.0, -- how close, and how long the gun has to be on them
     COWER = 6.0, -- then they duck this long before they run
-    STOP = 6.0, WAIT = 5000, -- without a gun they stop and listen once, from here, this many ms
-    PAY = 3.0, PRICE = 250,
+    STOP = 12.0, WAIT = 10.0, TIMES = 2, -- come this close without aiming and they stop for you, this long, this often
+    PAY = 3.5, PRICE = 250,
     KEEP = 300.0, -- this long they say nothing of what they saw until then
     WALLET = 0x96F2DE61,
     done = {} :: { [string]: { at: number, flee: number? } },
-    stopped = {} :: { [string]: boolean },
+    stopped = {} :: { [string]: number }, -- how often they have stopped for you
+    waiting = nil :: { ped: string, till: number }?, -- who stands there for you right now
+    why = "", why_at = -1000.0, whys = 0, -- what the log was last told about the offer
     aim = nil :: { ped: string, since: number }?,
     offer = nil :: { ped: string, id: number, price: number }?,
     again = 0.0, -- when a prompt may be made again
@@ -160,6 +163,27 @@ do
     local ok, lib = pcall(require, "prompt_helpers")
     if ok and type(lib) == "table" and type(lib.on) == "function" and type(lib.pressed) == "function" and type(lib.remove) == "function" then
         talks.prompts = lib
+    else
+        say("no prompts here, so no money can be offered: " .. tostring(lib))
+    end
+end
+-- Why there is no offer right now goes to the log, each reason once in a row and not without end.
+function talks.because(reason: string)
+    if reason ~= talks.why and talks.whys < 20 and clock - talks.why_at > 0.3 then
+        talks.why, talks.why_at = reason, clock
+        talks.whys += 1
+        say("offer: " .. reason)
+    end
+end
+-- Whoever waits is deaf to what scares them. That has to end whatever happens.
+function talks.let_go(player: string?)
+    local w = talks.waiting
+    talks.waiting = nil
+    if w ~= nil and valid(w.ped) and yes("ENTITY::DOES_ENTITY_EXIST", "h->b", w.ped) then
+        call("PED::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", "h,b->", w.ped, false)
+        if player ~= nil and not down(w.ped) then
+            call("TASK::TASK_FLEE_PED", "h,h,i32,u64->", w.ped, player, 0, "0x0000000000000000")
+        end
     end
 end
 local function quiet_now(ped: string): boolean
@@ -187,6 +211,7 @@ local function drop_offer()
 end
 local function stop_talking()
     drop_offer()
+    talks.let_go(nil)
     talks.aim = nil
 end
 
@@ -488,6 +513,9 @@ local function add_witness(ped: string)
     witness_until = clock + WITNESS_TIME
     if table.find(witnesses, ped) == nil then
         table.insert(witnesses, ped)
+        if clock - attack_at > 0.05 and clock - attack_at < 600 then
+            say(string.format("one more witness, %d in all", #witnesses))
+        end
     end
 end
 
@@ -510,7 +538,10 @@ local function check_alarm(ped: string, player: string)
         report_tries = 0
         add_witness(ped)
         tell_seen(ped)
-        say("an officer is on to you")
+        if clock - alarm_told > 2.0 then -- each of them counts, but one line will do
+            alarm_told = clock
+            say("an officer is on to you")
+        end
     end
 end
 -- Whether such an officer is still up, other than the one you are dealing with right now.
@@ -877,6 +908,7 @@ local function act(player: string, quiet: boolean)
         hit_first[aimed] = clock
     end
     attack_at = clock
+    talks.why, talks.whys = "", 0
     -- Whoever was talked round and sees this too has something new to tell.
     local okc, x, y, z = call("ENTITY::GET_ENTITY_COORDS", "h,b->v3", player, true)
     if okc and type(x) == "number" then
@@ -986,6 +1018,9 @@ local function purse(): number
     return if ok and type(v) == "number" and v >= 0 then v else 0
 end
 local function talked_round(ped: string, player: string, how: string)
+    if talks.waiting ~= nil and talks.waiting.ped == ped then
+        talks.let_go(nil)
+    end
     talks.done[ped] = { at = clock, flee = if how == "gun" then clock + talks.COWER else nil }
     talks.last = clock
     local left = 0
@@ -1017,8 +1052,11 @@ local function talk(player: string, armed: boolean)
         stop_talking()
         return
     end
-    if armed then
+    -- A gun in the hand is no threat until it points at them: then it is one, otherwise you have come to talk.
+    local aiming = armed and yes("PLAYER::IS_PLAYER_FREE_AIMING", "i32->b", 0)
+    if aiming then
         drop_offer()
+        talks.because("you are aiming")
         if aimed ~= nil and listens(aimed, player) and distance(aimed, x, y, z) <= talks.GUN then
             local a = talks.aim
             if a == nil or a.ped ~= aimed then
@@ -1034,8 +1072,9 @@ local function talk(player: string, armed: boolean)
         talks.aim = nil
         local o = talks.offer
         if o ~= nil then
-            if not listens(o.ped, player) or distance(o.ped, x, y, z) > talks.PAY + 1.0 then
+            if not listens(o.ped, player) or distance(o.ped, x, y, z) > talks.PAY + 1.5 then
                 drop_offer()
+                talks.because("taken back, they no longer listen or are too far away")
             else
                 local okp, hit = pcall(talks.prompts.pressed, o.id)
                 if okp and hit == true then
@@ -1050,13 +1089,14 @@ local function talk(player: string, armed: boolean)
                     if okm and type(after) == "number" and after >= 0 and after <= before - o.price then
                         talked_round(o.ped, player, "money")
                     else
-                        say("the wallet did not pay the witness")
+                        say(string.format("the wallet did not pay the witness, $%d in it", before))
                         tell(string.format("You need $%d on you.", o.price), string.format("Du brauchst %d $ in bar.", o.price), 3000)
                     end
                 elseif type(talks.prompts.exists) == "function" then
                     local oke, there = pcall(talks.prompts.exists, o.id)
                     if oke and not there then
                         talks.offer = nil -- the game took it away
+                        talks.because("the game took the prompt away")
                         talks.again = clock + 1.0
                     end
                 end
@@ -1076,29 +1116,49 @@ local function talk(player: string, armed: boolean)
             end
         end
     end
+    local w = talks.waiting
+    if w ~= nil and (clock > w.till or best == nil or not listens(w.ped, player) or distance(w.ped, x, y, z) > talks.STOP + 8.0) then
+        talks.because(if clock > w.till then "they waited long enough" else "they no longer listen")
+        talks.let_go(player)
+    end
     if best == nil then
+        talks.because("none of the witnesses listens: officer, fighting you, or placed by a script")
         return
     end
     if talks.hints < 3 and clock - talks.hinted > 60 and clock - attack_at > 0.5 then
         talks.hints += 1
         talks.hinted = clock
-        tell("Somebody saw you. Hold a gun on them up close, or put it away and offer money.", "Jemand hat dich gesehen. Ziel aus der Nähe auf die Person, oder steck die Waffe weg und biete Geld.", 6000)
+        tell("Somebody saw you. Aim at them up close, or walk up without aiming and offer money.", "Jemand hat dich gesehen. Ziel aus der Nähe auf die Person, oder geh ohne zu zielen hin und biete Geld.", 6000)
     end
-    if armed or talks.prompts == nil or dist > talks.STOP then
+    if aiming or talks.prompts == nil then
         return
     end
-    if not talks.stopped[best] then
-        talks.stopped[best] = true
-        call("TASK::TASK_TURN_PED_TO_FACE_ENTITY", "h,h,i32,f32,f32,f32->", best, player, talks.WAIT, 0.0, 0.0, 0.0)
+    if dist > talks.STOP then
+        talks.because(string.format("the nearest witness is more than %.0f m away", talks.STOP))
+        return
+    end
+    if talks.waiting == nil and (talks.stopped[best] or 0) < talks.TIMES then
+        talks.stopped[best] = (talks.stopped[best] or 0) + 1
+        talks.waiting = { ped = best, till = clock + talks.WAIT }
+        call("PED::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", "h,b->", best, true)
+        call("TASK::CLEAR_PED_TASKS", "h,b->", best, true)
+        call("TASK::TASK_TURN_PED_TO_FACE_ENTITY", "h,h,i32,f32,f32,f32->", best, player, math.floor(talks.WAIT * 1000), 0.0, 0.0, 0.0)
+        talks.because(string.format("a witness stops for you, %.1f m away", dist))
+        tell("The witness stops for a moment. Walk up and offer money.", "Der Zeuge bleibt kurz stehen. Geh hin und biete Geld.", 4000)
+    end
+    if talks.offer == nil and dist > talks.PAY then
+        talks.because(string.format("still too far away, it comes at %.1f m", talks.PAY))
     end
     if talks.offer == nil and dist <= talks.PAY and clock >= talks.again then
         local price = talks.PRICE
         local label = words(string.format("Bribe ($%d)", price), string.format("Bestechen (%d $)", price))
-        local okp, prompt = pcall(talks.prompts.on, best, label, 0, 0, 0.3)
+        local okp, prompt, refused = pcall(talks.prompts.on, best, label, 0, 0, 0.3)
         if okp and type(prompt) == "number" then
             talks.offer = { ped = best, id = prompt, price = price }
+            talks.because(string.format("shown, %.1f m away", dist))
         else
             talks.again = clock + 2.0
+            talks.because("the prompt could not be made: " .. tostring(if okp then refused else prompt))
         end
     end
 end
