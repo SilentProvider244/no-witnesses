@@ -1,5 +1,5 @@
 --!strict
--- No Witnesses 0.3.6, SilentProvider244, GPL-3.0-or-later.
+-- No Witnesses 0.4.0, SilentProvider244, GPL-3.0-or-later.
 -- The game already lets people report what they saw. What it lacks is the case where nobody did: a
 -- silent kill of an officer brings stars at once. While you hold a silenced weapon or go for someone
 -- with your hands or a blade, and nobody but your target sees you, this script takes you out of the game's own witness check. As soon as
@@ -36,7 +36,7 @@ local CALL = 20.0 -- a response this close to where he died is about him
 local CLEAR = 20.0 -- and you have to be at least this far from it
 local ZERO = string.rep("\0", 16)
 
-local settings = { enabled = true, sight = 50, bodies = true, cameras = true, log = false }
+local settings = { enabled = true, sight = 50, bodies = true, cameras = true, talk = true, log = false }
 
 local clock = 0.0
 local me: string? = nil
@@ -137,6 +137,54 @@ local function down(ped: string): boolean
     return yes("ENTITY::IS_ENTITY_DEAD", "h->b", ped) or yes("PED::IS_PED_INCAPACITATED", "h->b", ped)
 end
 
+-- Talking witnesses round. People take about fifteen seconds and more before they call; until then a gun
+-- pointed at them up close or some money keeps them quiet. Officers and cameras do not listen.
+local talks = {
+    GUN = 8.0, AIM = 1.0, -- how close, and how long the gun has to be on them
+    COWER = 6.0, -- then they duck this long before they run
+    STOP = 6.0, WAIT = 5000, -- without a gun they stop and listen once, from here, this many ms
+    PAY = 3.0, PRICE = 250,
+    KEEP = 300.0, -- this long they say nothing of what they saw until then
+    WALLET = 0x96F2DE61,
+    done = {} :: { [string]: { at: number, flee: number? } },
+    stopped = {} :: { [string]: boolean },
+    aim = nil :: { ped: string, since: number }?,
+    offer = nil :: { ped: string, id: number, price: number }?,
+    again = 0.0, -- when a prompt may be made again
+    watched = false, -- somebody who was talked round sees you right now
+    told = -1000.0, hints = 0, hinted = -1000.0,
+    last = -1000.0, -- when somebody was last talked round
+    prompts = nil :: any,
+}
+do
+    local ok, lib = pcall(require, "prompt_helpers")
+    if ok and type(lib) == "table" and type(lib.on) == "function" and type(lib.pressed) == "function" and type(lib.remove) == "function" then
+        talks.prompts = lib
+    end
+end
+local function quiet_now(ped: string): boolean
+    local t = talks.done[ped]
+    return t ~= nil and clock - t.at < talks.KEEP
+end
+local function tell(english: string, german: string, ms: number)
+    local sub = (vise :: any).subtitle
+    if type(sub) == "table" and type(sub.show) == "function" then
+        local ok, id = call("LOCALIZATION::GET_CURRENT_LANGUAGE", "->i32")
+        pcall(sub.show, if ok and id == 2 then german else english, ms)
+    end
+end
+local function drop_offer()
+    local o = talks.offer
+    talks.offer = nil
+    if o ~= nil and talks.prompts ~= nil then
+        pcall(talks.prompts.remove, o.id)
+    end
+end
+local function stop_talking()
+    drop_offer()
+    talks.aim = nil
+end
+
 -- The game's switch "this person has no witnesses". It is read when someone nearby would become one.
 local function cover(ped: string?)
     if covered ~= nil and covered ~= ped then
@@ -163,6 +211,7 @@ end
 -- Getting into a car: nothing more to hide, but reports and searches go on.
 local function pause()
     cover(nil)
+    stop_talking()
     forget_shot()
     hit_first = {}
     by_hand = {}
@@ -176,6 +225,8 @@ local function reset()
     witnesses = {}
     alarm = {}
     attack_at = -1000.0
+    talks.done = {}
+    talks.stopped = {}
 end
 
 -- Off in missions and cutscenes, in vehicles and when you are down. An unknown state counts as off.
@@ -232,7 +283,10 @@ local function near(x: number, y: number, z: number, radius: number): { string }
     return out
 end
 
-local function sees(ped: string, player: string, x: number, y: number, z: number): boolean
+local function sees(ped: string, player: string, x: number, y: number, z: number, really: boolean?): boolean
+    if not really and quiet_now(ped) then
+        return false -- looks the other way
+    end
     local ok, px, py, pz = call("ENTITY::GET_ENTITY_COORDS", "h,b->v3", ped, true)
     if not ok or type(px) ~= "number" then
         return false
@@ -306,7 +360,7 @@ local function alarmed(): boolean
 end
 local function witness_up(): boolean
     for _, ped in witnesses do
-        if ped ~= aimed and valid(ped) and hit_first[ped] == nil and not down(ped) then
+        if ped ~= aimed and valid(ped) and hit_first[ped] == nil and not quiet_now(ped) and not down(ped) then
             return true
         end
     end
@@ -480,12 +534,13 @@ local function watch_stars(player: string)
             end
         end
     end
-    say(string.format("stars %d -> %d: report by this mod %s, quiet attack %s, loud shot %s, on camera %s, officers fighting you %d%s",
-        before, level, ago(report_at), ago(attack_at), ago(noise_at), ago(filmed_at), fighting, if search ~= nil then ", search under way" else ""))
+    say(string.format("stars %d -> %d: report by this mod %s, quiet attack %s, loud shot %s, on camera %s, witness talked round %s, officers fighting you %d%s",
+        before, level, ago(report_at), ago(attack_at), ago(noise_at), ago(filmed_at), ago(talks.last), fighting, if search ~= nil then ", search under way" else ""))
 end
 
 local function look(player: string, now: boolean?)
     local out: { string } = {}
+    talks.watched = false
     local ok, x, y, z = call("ENTITY::GET_ENTITY_COORDS", "h,b->v3", player, true)
     if ok and type(x) == "number" then
         local okp, partner = call("PLAYER::_GET_PARTNER_PED", "->h")
@@ -497,7 +552,9 @@ local function look(player: string, now: boolean?)
                 if first ~= nil then
                     target = clock - first < (if by_hand[ped] then MELEE_TIME else TARGET_TIME) or held(ped)
                 end
-                if not target and sees(ped, player, x, y, z) then
+                if not target and quiet_now(ped) then
+                    talks.watched = talks.watched or sees(ped, player, x, y, z, true)
+                elseif not target and sees(ped, player, x, y, z) then
                     table.insert(out, ped)
                     if first ~= nil and wanted_before == 0 then
                         if table.find(witnesses, ped) == nil then
@@ -618,6 +675,15 @@ local function act(player: string, quiet: boolean)
         hit_first[aimed] = clock
     end
     attack_at = clock
+    -- Whoever was talked round and sees this too has something new to tell.
+    local okc, x, y, z = call("ENTITY::GET_ENTITY_COORDS", "h,b->v3", player, true)
+    if okc and type(x) == "number" then
+        for ped, t in talks.done do
+            if clock - t.at > 0.5 and ped ~= aimed and ped ~= victim and valid(ped) and sees(ped, player, x, y, z, true) then
+                talks.done[ped] = nil
+            end
+        end
+    end
     look(player, true)
     if wanted_before > 0 then
         return
@@ -674,7 +740,7 @@ local function check_witnesses(player: string, wanted: number)
             detail("a witness got away")
             return
         end
-        if not down(ped) then
+        if not quiet_now(ped) and not down(ped) then
             return
         end
     end
@@ -685,7 +751,164 @@ local function check_witnesses(player: string, wanted: number)
         if late_at < attack_at then
             seen_at = -1000.0 -- nobody else came by and saw you
         end
-        discard(player, "every witness is down before a report")
+        if clock - talks.last < WITNESS_TIME then
+            discard(player, "no witness is left who would talk")
+            tell("Nobody will talk.", "Niemand wird reden.", 3000)
+        else
+            discard(player, "every witness is down before a report")
+        end
+    end
+end
+
+-- Somebody who can be talked round: a witness, no officer, nobody a script has placed there, and not fighting you.
+local function listens(ped: string, player: string): boolean
+    return table.find(witnesses, ped) ~= nil and not quiet_now(ped) and valid(ped)
+        and yes("ENTITY::DOES_ENTITY_EXIST", "h->b", ped) and not down(ped) and not held(ped)
+        and yes("PED::IS_PED_HUMAN", "h->b", ped) and not yes("PED::_IS_PED_A_COP", "h->b", ped)
+        and not yes("ENTITY::IS_ENTITY_A_MISSION_ENTITY", "h->b", ped)
+        and not yes("PED::IS_PED_IN_COMBAT", "h,h->b", ped, player)
+end
+local function distance(ped: string, x: number, y: number, z: number): number
+    local ok, px, py, pz = call("ENTITY::GET_ENTITY_COORDS", "h,b->v3", ped, true)
+    return if ok and type(px) == "number" then math.sqrt((px - x) ^ 2 + (py - y) ^ 2 + (pz - z) ^ 2) else math.huge
+end
+local function purse(): number
+    local ok, v = call("VISE::_ADD_CASH", "u32,i64->i64", talks.WALLET, 0)
+    return if ok and type(v) == "number" and v >= 0 then v else 0
+end
+local function talked_round(ped: string, player: string, how: string)
+    talks.done[ped] = { at = clock, flee = if how == "gun" then clock + talks.COWER else nil }
+    talks.last = clock
+    local left = 0
+    for _, other in witnesses do
+        if not quiet_now(other) and valid(other) and not down(other) then
+            left += 1
+        end
+    end
+    say(string.format("a witness keeps quiet (%s), %d left", how, left))
+    if how == "gun" then
+        call("TASK::TASK_COWER", "h,i32,h,i32->", ped, math.floor(talks.COWER * 1000), player, 0)
+    else
+        call("TASK::CLEAR_PED_TASKS", "h,b->", ped, true)
+        call("TASK::TASK_WANDER_STANDARD", "h,f32,i32->", ped, 10.0, 0)
+    end
+    if left == 1 then
+        tell("They keep quiet. One more saw you.", "Diese Person schweigt. Eine weitere hat dich gesehen.", 3000)
+    elseif left > 1 then
+        tell(string.format("They keep quiet. %d more saw you.", left), string.format("Diese Person schweigt. %d weitere haben dich gesehen.", left), 3000)
+    end
+end
+local function talk(player: string, armed: boolean)
+    if not settings.talk or #witnesses == 0 or clock - loud_at <= LOUD then
+        stop_talking()
+        return
+    end
+    local ok, x, y, z = call("ENTITY::GET_ENTITY_COORDS", "h,b->v3", player, true)
+    if not ok or type(x) ~= "number" then
+        stop_talking()
+        return
+    end
+    if armed then
+        drop_offer()
+        if aimed ~= nil and listens(aimed, player) and distance(aimed, x, y, z) <= talks.GUN then
+            local a = talks.aim
+            if a == nil or a.ped ~= aimed then
+                talks.aim = { ped = aimed, since = clock }
+            elseif clock - a.since >= talks.AIM then
+                talks.aim = nil
+                talked_round(aimed, player, "gun")
+            end
+        else
+            talks.aim = nil
+        end
+    else
+        talks.aim = nil
+        local o = talks.offer
+        if o ~= nil then
+            if not listens(o.ped, player) or distance(o.ped, x, y, z) > talks.PAY + 1.0 then
+                drop_offer()
+            else
+                local okp, hit = pcall(talks.prompts.pressed, o.id)
+                if okp and hit == true then
+                    drop_offer()
+                    talks.again = clock + 1.0
+                    local before = purse()
+                    local okm, after = false, nil :: any
+                    if before >= o.price then
+                        okm, after = call("VISE::_ADD_CASH", "u32,i64->i64", talks.WALLET, -o.price)
+                    end
+                    -- Only money that really left the wallet buys anything.
+                    if okm and type(after) == "number" and after >= 0 and after <= before - o.price then
+                        talked_round(o.ped, player, "money")
+                    else
+                        say("the wallet did not pay the witness")
+                        tell(string.format("You need $%d on you.", o.price), string.format("Du brauchst %d $ in bar.", o.price), 3000)
+                    end
+                elseif type(talks.prompts.exists) == "function" then
+                    local oke, there = pcall(talks.prompts.exists, o.id)
+                    if oke and not there then
+                        talks.offer = nil -- the game took it away
+                        talks.again = clock + 1.0
+                    end
+                end
+            end
+        end
+    end
+    if clock < talks.told then
+        return
+    end
+    talks.told = clock + 0.2
+    local best: string?, dist = nil, math.huge
+    for _, ped in witnesses do
+        if listens(ped, player) then
+            local d = distance(ped, x, y, z)
+            if d < dist then
+                best, dist = ped, d
+            end
+        end
+    end
+    if best == nil then
+        return
+    end
+    if talks.hints < 3 and clock - talks.hinted > 60 and clock - attack_at > 0.5 then
+        talks.hints += 1
+        talks.hinted = clock
+        tell("Somebody saw you. Hold a gun on them up close, or put it away and offer money.", "Jemand hat dich gesehen. Ziel aus der Nähe auf die Person, oder steck die Waffe weg und biete Geld.", 6000)
+    end
+    if armed or talks.prompts == nil or dist > talks.STOP then
+        return
+    end
+    if not talks.stopped[best] then
+        talks.stopped[best] = true
+        call("TASK::TASK_TURN_PED_TO_FACE_ENTITY", "h,h,i32,f32,f32,f32->", best, player, talks.WAIT, 0.0, 0.0, 0.0)
+    end
+    if talks.offer == nil and dist <= talks.PAY and clock >= talks.again then
+        local price = talks.PRICE
+        local okl, id = call("LOCALIZATION::GET_CURRENT_LANGUAGE", "->i32")
+        local words = if okl and id == 2 then string.format("Bestechen (%d $)", price) else string.format("Bribe ($%d)", price)
+        local okp, prompt = pcall(talks.prompts.on, best, words, 0, 0, 0.3)
+        if okp and type(prompt) == "number" then
+            talks.offer = { ped = best, id = prompt, price = price }
+        else
+            talks.again = clock + 2.0
+        end
+    end
+end
+-- Whoever had the gun on them runs once they dare to. Holding a gun on somebody may count as something by itself.
+local function after_talk(player: string)
+    for ped, t in talks.done do
+        if not valid(ped) or not yes("ENTITY::DOES_ENTITY_EXIST", "h->b", ped) or clock - t.at > talks.KEEP then
+            talks.done[ped] = nil
+        elseif t.flee ~= nil and clock >= t.flee then
+            t.flee = nil
+            if not down(ped) and not held(ped) then
+                call("TASK::TASK_FLEE_PED", "h,h,i32,u64->", ped, player, 0, "0x0000000000000000")
+            end
+            local ok, level = call("PLAYER::GET_PLAYER_WANTED_LEVEL", "h->i32", player)
+            if ok and level == 0 and #witnesses == 0 and #seers == 0 and not alarmed() and attack_at < t.at and clock - loud_at > LOUD and late_at < t.at then
+                discard(player, "the threat is forgotten too")
+            end
+        end
     end
 end
 
@@ -1185,6 +1408,7 @@ local function tick(dt: number)
     if free and settings.bodies then
         scene(ped)
     end
+    after_talk(ped)
     if not allowed then
         was_shooting = false
         if free and (yes("PED::IS_PED_SHOOTING", "h->b", ped) or yes("PED::IS_PED_DOING_DRIVEBY", "h->b", ped)) then
@@ -1213,6 +1437,7 @@ local function tick(dt: number)
     end
     if not silenced and not firing and not recent and not quiet_open and #witnesses == 0 and foe == nil and victim == nil and next(alarm) == nil and clock - attack_at > AFTER then
         cover(nil)
+        stop_talking()
         was_shooting = false
         wanted_before = -1 -- read again when it matters
         return
@@ -1293,9 +1518,11 @@ local function tick(dt: number)
         alarm = {}
         attack_at = -1000.0
         cover(nil)
+        stop_talking()
         return
     end
 
+    talk(ped, silenced or yes("WEAPON::IS_PED_ARMED", "h,i32->b", ped, 4))
     check_witnesses(ped, wanted)
     if quiet_open and not recent then
         quiet_open = false
@@ -1303,7 +1530,7 @@ local function tick(dt: number)
             discard(ped, "quiet attack without a witness, forgotten")
         end
     end
-    local hide = (silenced or foe ~= nil or victim ~= nil or clock - quiet_at < WINDOW) and #seers == 0 and not filmed and not alarmed() and not witness_up() and clock - loud_at > WINDOW
+    local hide = (silenced or foe ~= nil or victim ~= nil or clock - quiet_at < WINDOW) and #seers == 0 and not talks.watched and not filmed and not alarmed() and not witness_up() and clock - loud_at > WINDOW
     cover(if hide then ped else nil)
 end
 
@@ -1315,6 +1542,7 @@ vise.on_unload(function()
     next_cameras = 0.0
     seen_at = -1000.0
     filmed_at = -1000.0
+    talks.hints, talks.hinted, talks.last = 0, -1000.0, -1000.0
 end)
 
 local events = (vise :: any).events
@@ -1355,6 +1583,9 @@ if type(events) == "table" and type(events.on) == "function" then
         if type(data.cameras) == "boolean" then
             settings.cameras = data.cameras
         end
+        if type(data.talk) == "boolean" then
+            settings.talk = data.talk
+        end
         if type(data.log) == "boolean" then
             settings.log = data.log
         end
@@ -1364,4 +1595,4 @@ if type(events) == "table" and type(events.on) == "function" then
     end)
     pcall(events.emit, "ironman:ask", {})
 end
-say("0.3.6 ready")
+say("0.4.0 ready")

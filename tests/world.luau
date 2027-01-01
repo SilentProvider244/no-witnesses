@@ -10,6 +10,7 @@ local function fresh()
 	W.inc, W.inc_at, W.flags = nil, nil, nil
 	W.nag, W.lock, W.full, W.ran_over = nil, nil, false, nil
 	W.cams, W.cam_sees, W.cam_broken, W.off, W.cam_near = {}, true, false, false, nil
+	W.cash, W.prompt, W.press, W.said, W.combat = 1000, nil, false, {}, nil
 	W.grab, W.stab, W.foe, W.punch, W.blade, W.gun = nil, nil, nil, false, false, false
 end
 fresh()
@@ -82,7 +83,20 @@ N["ITEMSETS::GET_ITEMSET_SIZE"] = function(s) return #W.sets[s] end
 N["ITEMSETS::GET_INDEXED_ITEM_IN_ITEMSET"] = function(i, s) W.item = W.sets[s] return i + 1 end
 N["MISC::_GET_PED_FROM_INDEXED_ITEM"] = function(i) return W.item[i] end
 
+N["TASK::TASK_COWER"] = function(h, ms, from, f) assert(W.peds[h] and ms > 0 and from == W.me and f == 0) W.tasks[h] = "cower" end
+N["TASK::TASK_FLEE_PED"] = function(h, from, style, flags) assert(W.peds[h] and from == W.me and style == 0 and flags == "0x0000000000000000") W.tasks[h] = "flee" end
+N["TASK::TASK_TURN_PED_TO_FACE_ENTITY"] = function(h, to, ms, a, b, c) assert(W.peds[h] and to == W.me and ms > 0 and a == 0 and b == 0 and c == 0) W.stops = (W.stops or 0) + 1 W.tasks[h] = "listen" end
+N["LOCALIZATION::GET_CURRENT_LANGUAGE"] = function() return W.lang or 1 end
+N["VISE::_ADD_CASH"] = function(w, n) assert(w == 0x96F2DE61) if not W.locked then W.cash += n end return W.cash end
+local Prompts = {
+	on = function(h, text) assert(W.peds[h] and W.prompt == nil and #text < 255) W.prompt = { h = h, text = text } return 7 end,
+	pressed = function(id) assert(id == 7 and W.prompt) local p = W.press W.press = false return p end,
+	exists = function(id) return id == 7 and W.prompt ~= nil end,
+	remove = function(id) assert(id == 7) W.prompt = nil return true end,
+}
+local require = function(n) assert(n == "prompt_helpers") return Prompts end
 vise = {
+	subtitle = { show = function(text, ms) assert(ms > 0) table.insert(W.said, text) end },
 	joaat = function() return 4711 end,
 	mm3_64 = function(s) return if s == "prop_am_cctv_camera_04a" then "0x000000000000A04A" else "0xFFFF" .. s end,
 	log = function(s) table.insert(W.log, s) end,
