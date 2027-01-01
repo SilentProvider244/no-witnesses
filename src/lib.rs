@@ -19,6 +19,7 @@ struct NoWitnesses {
     bodies: AtomicBool,
     cameras: AtomicBool,
     talk: AtomicBool,
+    hide: AtomicBool,
     log: AtomicBool,
     since_ms: AtomicU64,
 }
@@ -31,6 +32,7 @@ impl NoWitnesses {
             self.bodies.load(Relaxed),
             self.cameras.load(Relaxed),
             self.talk.load(Relaxed),
+            self.hide.load(Relaxed),
             self.log.load(Relaxed),
         );
         let _ = self
@@ -40,9 +42,17 @@ impl NoWitnesses {
     }
 }
 
-fn payload(enabled: bool, sight: i64, bodies: bool, cameras: bool, talk: bool, log: bool) -> String {
+fn payload(
+    enabled: bool,
+    sight: i64,
+    bodies: bool,
+    cameras: bool,
+    talk: bool,
+    hide: bool,
+    log: bool,
+) -> String {
     format!(
-        r#"{{"name":"no_witnesses:config","payload":{{"enabled":{enabled},"sight":{sight},"bodies":{bodies},"cameras":{cameras},"talk":{talk},"log":{log}}}}}"#
+        r#"{{"name":"no_witnesses:config","payload":{{"enabled":{enabled},"sight":{sight},"bodies":{bodies},"cameras":{cameras},"talk":{talk},"hide":{hide},"log":{log}}}}}"#
     )
 }
 
@@ -78,6 +88,10 @@ unsafe extern "C" fn on_talk(user: usize, _: ConfigId, v: bool) {
     // SAFETY: registered with the address of the mod.
     unsafe { with(user, |m| m.talk.store(v, Relaxed)) }
 }
+unsafe extern "C" fn on_hide(user: usize, _: ConfigId, v: bool) {
+    // SAFETY: registered with the address of the mod.
+    unsafe { with(user, |m| m.hide.store(v, Relaxed)) }
+}
 unsafe extern "C" fn on_log(user: usize, _: ConfigId, v: bool) {
     // SAFETY: registered with the address of the mod.
     unsafe { with(user, |m| m.log.store(v, Relaxed)) }
@@ -93,6 +107,7 @@ impl NativeMod for NoWitnesses {
             bodies: AtomicBool::new(true),
             cameras: AtomicBool::new(true),
             talk: AtomicBool::new(true),
+            hide: AtomicBool::new(true),
             log: AtomicBool::new(false),
             since_ms: AtomicU64::new(RESEND_MS),
         })
@@ -155,6 +170,16 @@ impl NativeMod for NoWitnesses {
             self.talk.store(cfg.get_bool(id), Relaxed);
         }
         if let Some(id) = cfg.register_bool(
+            "hide",
+            "Hide bodies",
+            "A body in a shut boot or in water is never found. Whoever sees you carry it is a witness.",
+            true,
+            Some(on_hide),
+            user,
+        ) {
+            self.hide.store(cfg.get_bool(id), Relaxed);
+        }
+        if let Some(id) = cfg.register_bool(
             "log",
             "Detailed log",
             "Writes every decision to vise.log.",
@@ -191,8 +216,8 @@ mod tests {
     #[test]
     fn payload_is_valid_json() {
         assert_eq!(
-            super::payload(true, 50, true, true, true, false),
-            r#"{"name":"no_witnesses:config","payload":{"enabled":true,"sight":50,"bodies":true,"cameras":true,"talk":true,"log":false}}"#
+            super::payload(true, 50, true, true, true, true, false),
+            r#"{"name":"no_witnesses:config","payload":{"enabled":true,"sight":50,"bodies":true,"cameras":true,"talk":true,"hide":true,"log":false}}"#
         );
     }
 }

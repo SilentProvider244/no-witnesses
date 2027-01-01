@@ -14,6 +14,7 @@ local function fresh()
 	W.grab, W.stab, W.foe, W.punch, W.blade, W.gun = nil, nil, nil, false, false, false
 	W.thread, W.no_list = -77, false
 	W.twice, W.list, W.mine, W.other = false, nil, false, nil
+	W.on, W.seat, W.cars, W.wet, W.bush, W.rays = {}, {}, {}, {}, false, 0
 end
 fresh()
 local function add(n, x, y, face, cop)
@@ -26,11 +27,25 @@ local N = {}
 N["PLAYER::PLAYER_PED_ID"] = function() return W.me end
 N["VISE::_IS_MISSION_ACTIVE"] = function() return W.mission end
 N["ANIMSCENE::_IS_CUTSCENE_PLAYING"] = function() return false end
-N["PED::IS_PED_IN_ANY_VEHICLE"] = function(h, a, b, c) assert(a ~= nil and b ~= nil and c ~= nil) return h == W.me and W.vehicle end
+N["PED::IS_PED_IN_ANY_VEHICLE"] = function(h, a, b, c) assert(a ~= nil and b ~= nil and c ~= nil) return h == W.me and W.vehicle or W.seat[h] ~= nil end
 N["ENTITY::IS_ENTITY_DEAD"] = function(h) return W.peds[h] ~= nil and W.peds[h].dead end
 N["PED::IS_PED_INCAPACITATED"] = function() return false end
 N["ENTITY::DOES_ENTITY_EXIST"] = function(h) return h == W.me or table.find(W.cams, h) ~= nil or W.peds[h] ~= nil end
-N["ENTITY::GET_ENTITY_COORDS"] = function(h) if h == W.me then return W.px, 0, 0 end if table.find(W.cams, h) then return W.px + 20, 0, 0 end local p = W.peds[h] return p.x, p.y, 0 end
+N["ENTITY::GET_ENTITY_COORDS"] = function(h) if h == W.me then return W.px, 0, 0 end if table.find(W.cams, h) then return W.px + 20, 0, 0 end local p = W.peds[h] if W.on[h] == W.me then return W.px, 0, 0 end if W.on[h] then p = W.cars[W.on[h]] end return p.x, p.y, 0 end
+-- Carried bodies hang on you, those in a boot on the car.
+N["ENTITY::GET_ENTITY_ATTACHED_TO"] = function(h) return W.on[h] or string.rep("\0", 16) end
+N["ENTITY::IS_ENTITY_ATTACHED"] = function(h) return W.on[h] ~= nil end
+N["PED::_GET_CHARACTER_CARRYING_PED"] = function(h) return if W.on[h] == W.me and not W.shy then W.me else string.rep("\0", 16) end
+local function load_of() for h, by in W.on do if by == W.me then return h end end return nil end
+N["ENTITY::_GET_IS_CARRYING_SOMETHING"] = function(h) assert(h == W.me) return load_of() ~= nil end
+N["PED::_GET_FIRST_ENTITY_PED_IS_CARRYING"] = function(h) assert(h == W.me) return load_of() or string.rep("\0", 16) end
+N["ENTITY::IS_ENTITY_A_VEHICLE"] = function(h) return W.cars[h] ~= nil end
+N["PED::GET_VEHICLE_PED_IS_USING"] = function(h, b) assert(b == false) return W.seat[h] or string.rep("\0", 16) end
+N["VEHICLE::GET_VEHICLE_DOOR_ANGLE_RATIO"] = function(h, d) assert(W.cars[h] and d == 5) return W.cars[h].lid end
+N["VEHICLE::_IS_VEHICLE_DOOR_BROKEN"] = function(h, d) assert(W.cars[h] and d == 5) return W.cars[h].broken == true end
+N["ENTITY::IS_ENTITY_IN_WATER"] = function(h) assert(W.peds[h]) return W.wet[h] == true end
+N["SHAPETEST::START_EXPENSIVE_SYNCHRONOUS_SHAPE_TEST_LOS_PROBE"] = function(x, y, z, a, b, c, mask, but, o) assert(x and y and z and a and b and c and mask == 256 and W.peds[but] and o == 4) W.rays += 1 return 9 end
+N["SHAPETEST::GET_SHAPE_TEST_RESULT"] = function(id, hit, at, normal, what, b) assert(id == 9 and buffer.len(at) >= 12 and buffer.len(normal) >= 12 and buffer.len(what) == 16 and b == false) buffer.writei32(hit, 0, if W.bush then 1 else 0) return 2 end
 N["ENTITY::GET_ENTITY_FORWARD_VECTOR"] = function(h) local p = W.peds[h] return p.fx, p.fy, 0 end
 N["PED::IS_PED_HUMAN"] = function() return true end
 N["PED::_IS_PED_A_COP"] = function(h) return W.peds[h].cop end

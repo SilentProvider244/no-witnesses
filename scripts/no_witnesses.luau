@@ -1,5 +1,5 @@
 --!strict
--- No Witnesses 0.4.1, SilentProvider244, GPL-3.0-or-later.
+-- No Witnesses 0.5.0, SilentProvider244, GPL-3.0-or-later.
 -- The game already lets people report what they saw. What it lacks is the case where nobody did: a
 -- silent kill of an officer brings stars at once. While you hold a silenced weapon or go for someone
 -- with your hands or a blade, and nobody but your target sees you, this script takes you out of the game's own witness check. As soon as
@@ -36,7 +36,7 @@ local CALL = 20.0 -- a response this close to where he died is about him
 local CLEAR = 20.0 -- and you have to be at least this far from it
 local ZERO = string.rep("\0", 16)
 
-local settings = { enabled = true, sight = 50, bodies = true, cameras = true, talk = true, log = false }
+local settings = { enabled = true, sight = 50, bodies = true, cameras = true, talk = true, hide = true, log = false }
 
 local clock = 0.0
 local me: string? = nil
@@ -65,7 +65,7 @@ local alarm: { [string]: number } = {} -- officers fighting you after it -> sinc
 local report_at = -1000.0
 local report_tries = 0
 type Search = { x: number, y: number, z: number, body: string, till: number, look: number, seen: number?, cops: { [string]: { walking: boolean, at: number } }, count: number }
-type Finder = { ped: string, body: string, since: number, known: boolean }
+type Finder = { ped: string, body: string, since: number, known: boolean, x: number, y: number, z: number }
 local bodies: { { ped: string, at: number } } = {}
 local known_body: { [string]: boolean } = {}
 local body_turn = 0
@@ -188,6 +188,143 @@ end
 local function stop_talking()
     drop_offer()
     talks.aim = nil
+end
+
+-- Hiding bodies. Picking one up, putting it into a boot and throwing it into water is all in the game
+-- already; this only recognises it. Carrying a body where people see it is a crime of the game's own.
+local stow = {
+    BOOT = 5, -- the number of the boot among a car's doors
+    OPEN = 0.05, -- the lid counts as open from here (0 shut, 1 wide open)
+    WET = 2.0, DRY = 3.0, -- this long in the water until it is gone, and out of it until it is back
+    LEAVES = 4.0, -- closer than this an officer sees through a bush
+    FOLIAGE = 256, -- what the game's ray is stopped by: leaves only
+    body = nil :: string?, -- on your shoulder right now
+    put_at = -1000.0, -- when you last let go of one
+    last = nil :: string?, -- and which
+    note = nil :: number?, -- when the log is told where it ended up
+    hidden = {} :: { [string]: string }, -- body -> "boot" or "water"
+    moved = {} :: { [string]: boolean }, -- bodies you have carried
+    wet = {} :: { [string]: number },
+    dry = {} :: { [string]: number },
+    open = {} :: { [string]: number }, -- in a car whose boot is not shut -> since when, -1 once you were told
+    next = 0.0, turn = 0, hints = 0, told = -1000.0, logged = -1000.0, filmed = false,
+    hit = buffer.create(4), at = buffer.create(16), normal = buffer.create(16), what = buffer.create(16),
+}
+function stow.drop()
+    stow.body, stow.last, stow.note = nil, nil, nil
+    stow.hidden, stow.moved, stow.wet, stow.dry, stow.open = {}, {}, {}, {}, {}
+    stow.filmed = false
+end
+function stow.carried(ped: string, player: string): boolean
+    local ok, by = call("ENTITY::GET_ENTITY_ATTACHED_TO", "h->h", ped)
+    if ok and by == player then
+        return true
+    end
+    local okc, who = call("PED::_GET_CHARACTER_CARRYING_PED", "h->h", ped)
+    return okc and who == player
+end
+-- The car a body lies in. Somebody who died in their seat is not put away.
+function stow.car(ped: string): string?
+    local seated = yes("PED::IS_PED_IN_ANY_VEHICLE", "h,b,b,b->b", ped, false, false, false)
+    if seated and not stow.moved[ped] then
+        return nil
+    end
+    local on: any = ped
+    for _ = 1, 3 do
+        local ok, parent = call("ENTITY::GET_ENTITY_ATTACHED_TO", "h->h", on)
+        if not ok or not valid(parent) then
+            break
+        end
+        if yes("ENTITY::IS_ENTITY_A_VEHICLE", "h->b", parent) then
+            return parent
+        end
+        on = parent
+    end
+    if seated then
+        local ok, car = call("PED::GET_VEHICLE_PED_IS_USING", "h,b->h", ped, false)
+        if ok and valid(car) then
+            return car
+        end
+    end
+    return nil
+end
+function stow.lid(car: string): number
+    if yes("VEHICLE::_IS_VEHICLE_DOOR_BROKEN", "h,i32->b", car, stow.BOOT) then
+        return 1.0
+    end
+    local ok, ratio = call("VEHICLE::GET_VEHICLE_DOOR_ANGLE_RATIO", "h,i32->f32", car, stow.BOOT)
+    return if ok and type(ratio) == "number" then ratio else 0.0
+end
+-- Whether nobody can find this body now.
+function stow.check(ped: string): boolean
+    if ped == stow.body or not valid(ped) or not yes("ENTITY::DOES_ENTITY_EXIST", "h->b", ped) then
+        stow.hidden[ped], stow.wet[ped], stow.dry[ped], stow.open[ped] = nil, nil, nil, nil
+        return false
+    end
+    local before = stow.hidden[ped]
+    local now: string? = nil
+    local car = stow.car(ped)
+    if car ~= nil then
+        if stow.lid(car) <= stow.OPEN then
+            now = "boot"
+            stow.open[ped] = nil
+        else
+            local since = stow.open[ped]
+            if since == nil then
+                stow.open[ped] = clock
+            elseif since >= 0 and clock - since > 3.0 then
+                stow.open[ped] = -1
+                tell("Shut the boot, or an officer will see the body.", "Mach die Klappe zu, sonst sieht ein Polizist die Leiche.", 4000)
+            end
+        end
+        stow.wet[ped], stow.dry[ped] = nil, nil
+    elseif yes("ENTITY::IS_ENTITY_IN_WATER", "h->b", ped) then
+        stow.open[ped], stow.dry[ped] = nil, nil
+        local since = stow.wet[ped] or clock
+        stow.wet[ped] = since
+        if before == "water" or clock - since >= stow.WET then
+            now = "water"
+        end
+    else
+        stow.open[ped], stow.wet[ped] = nil, nil
+        if before == "water" then
+            -- Waves lift it out for a moment.
+            local since = stow.dry[ped] or clock
+            stow.dry[ped] = since
+            if clock - since < stow.DRY then
+                now = "water"
+            end
+        end
+    end
+    stow.hidden[ped] = now
+    if now ~= before then
+        if now ~= nil then
+            say(string.format("a body is hidden (%s)", now))
+            if stow.moved[ped] then
+                tell("Nobody will find the body here.", "Hier findet niemand die Leiche.", 3000)
+            end
+        else
+            say("a body can be found again")
+        end
+    end
+    return now ~= nil
+end
+-- A bush between an officer and a body you have put there. He has a clear line but for the leaves.
+function stow.leaves(ped: string, body: string, bx: number, by: number, bz: number): boolean
+    if not settings.hide or not stow.moved[body] or body == stow.body then
+        return false
+    end
+    local ok, x, y, z = call("ENTITY::GET_ENTITY_COORDS", "h,b->v3", ped, true)
+    if not ok or type(x) ~= "number" or math.sqrt((x - bx) ^ 2 + (y - by) ^ 2 + (z - bz) ^ 2) < stow.LEAVES then
+        return false
+    end
+    local oki, id = call("SHAPETEST::START_EXPENSIVE_SYNCHRONOUS_SHAPE_TEST_LOS_PROBE", "v3,v3,i32,h,i32->i32", x, y, z + 0.6, bx, by, bz + 0.2, stow.FOLIAGE, ped, 4)
+    if not oki or type(id) ~= "number" or id == 0 then
+        return false
+    end
+    buffer.fill(stow.hit, 0, 0)
+    local okr, state = call("SHAPETEST::GET_SHAPE_TEST_RESULT", "i32,buf,buf,buf,buf,b->u32", id, stow.hit, stow.at, stow.normal, stow.what, false)
+    return okr and state == 2 and buffer.readi32(stow.hit, 0) ~= 0
 end
 
 -- The game's switch "this person has no witnesses". It is read when someone nearby would become one.
@@ -572,6 +709,30 @@ local function watch_stars(player: string)
         before, level, ago(report_at), ago(attack_at), ago(noise_at), ago(filmed_at), ago(talks.last), fighting, if search ~= nil then ", search under way" else ""))
 end
 
+-- Whoever sees you with a body on your shoulder is a witness, as with an attack.
+function stow.watch(out: { string })
+    local fresh = 0
+    for _, ped in out do
+        if table.find(witnesses, ped) == nil then
+            fresh += 1
+        end
+        add_witness(ped)
+    end
+    if fresh > 0 and clock - stow.logged > 10 then
+        stow.logged = clock
+        say(string.format("seen with a body by %d, the game decides", fresh))
+        tell("Somebody saw you with the body.", "Jemand hat dich mit der Leiche gesehen.", 3000)
+    end
+    if filmed then
+        filmed_at = clock
+        loud_at = clock -- it is on record: nothing is taken back for a while
+        if not stow.filmed then
+            stow.filmed = true
+            say("a camera sees you with a body, the game decides")
+        end
+    end
+end
+
 local function look(player: string, now: boolean?)
     local out: { string } = {}
     talks.watched = false
@@ -586,7 +747,7 @@ local function look(player: string, now: boolean?)
             if ped ~= player and not (okp and ped == partner) then
                 check_alarm(ped, player)
                 local first = hit_first[ped]
-                local target = ped == aimed
+                local target = ped == aimed and stow.body == nil
                 if first ~= nil then
                     target = clock - first < (if by_hand[ped] then MELEE_TIME else TARGET_TIME) or held(ped)
                 end
@@ -616,6 +777,9 @@ local function look(player: string, now: boolean?)
         end
     end
     filmed = on_camera(player, now)
+    if stow.body ~= nil and wanted_before == 0 then
+        stow.watch(out)
+    end
     for ped, first in hit_first do
         if clock - first > WITNESS_TIME then
             hit_first[ped] = nil
@@ -844,7 +1008,7 @@ local function talked_round(ped: string, player: string, how: string)
     end
 end
 local function talk(player: string, armed: boolean)
-    if not settings.talk or #witnesses == 0 or clock - loud_at <= LOUD then
+    if not settings.talk or #witnesses == 0 or clock - loud_at <= LOUD or stow.body ~= nil then -- hands full
         stop_talking()
         return
     end
@@ -981,6 +1145,87 @@ local function collect_bodies()
         end
     end
 end
+-- Keeps track of the body on your shoulder and of where the others lie.
+function stow.step(player: string)
+    if clock < stow.next then
+        return
+    end
+    stow.next = clock + 0.25
+    local now: string? = nil
+    if stow.last ~= nil and valid(stow.last) and stow.carried(stow.last, player) then
+        now = stow.last
+    end
+    for _, b in bodies do
+        if now == nil and valid(b.ped) and stow.carried(b.ped, player) then
+            now = b.ped
+        end
+    end
+    if now == nil and yes("ENTITY::_GET_IS_CARRYING_SOMETHING", "h->b", player) then
+        local ok, ped = call("PED::_GET_FIRST_ENTITY_PED_IS_CARRYING", "h->h", player)
+        if ok and valid(ped) and yes("ENTITY::IS_ENTITY_A_PED", "h->b", ped) then
+            now = ped
+        end
+    end
+    if now ~= nil and not (down(now) and yes("PED::IS_PED_HUMAN", "h->b", now)) then
+        now = nil -- somebody alive, or an animal
+    end
+    local before = stow.body
+    stow.body = now
+    if now ~= nil then
+        if now ~= before then
+            stow.filmed = false
+            stow.logged = -1000.0
+            say("you carry a body")
+            if stow.hints < 2 then
+                stow.hints += 1
+                tell("Put it in a boot and shut it, or throw it in the water: nobody finds it there.", "In den Kofferraum und Klappe zu, oder ins Wasser: Dort findet sie niemand.", 6000)
+            end
+        end
+        stow.last = now
+        stow.moved[now] = true
+        stow.put_at = clock
+        stow.note = nil
+        stow.check(now)
+        -- Also one you did not kill, or one that lay there too long to matter: now it matters where it goes.
+        local listed = false
+        for _, b in bodies do
+            if b.ped == now then
+                b.at = clock
+                listed = true
+            end
+        end
+        if not listed and #bodies < 12 then
+            local ok, level = call("PLAYER::GET_PLAYER_WANTED_LEVEL", "h->i32", player)
+            if ok and level == 0 then
+                known_body[now] = true
+                table.insert(bodies, { ped = now, at = clock })
+            end
+        end
+        return
+    end
+    if before ~= nil then
+        stow.note = clock + 1.5
+    end
+    local last = stow.last
+    if last ~= nil then
+        stow.check(last)
+        if stow.note ~= nil and clock >= stow.note then
+            stow.note = nil
+            local car = if valid(last) then stow.car(last) else nil
+            say(string.format("the body is put down: %s%s%s",
+                if not valid(last) or not yes("ENTITY::DOES_ENTITY_EXIST", "h->b", last) then "gone" elseif car ~= nil then string.format("in a car, boot open %.2f", stow.lid(car)) else "on the ground",
+                if valid(last) and yes("ENTITY::IS_ENTITY_IN_WATER", "h->b", last) then ", in water" else "",
+                if valid(last) and yes("ENTITY::IS_ENTITY_ATTACHED", "h->b", last) then ", attached" else ""))
+        end
+    end
+    if #bodies > 0 then
+        stow.turn = stow.turn % #bodies + 1
+        local ped = bodies[stow.turn].ped
+        if ped ~= last then
+            stow.check(ped)
+        end
+    end
+end
 local function end_search(player: string?)
     local s = search
     search = nil
@@ -1061,8 +1306,12 @@ local function step_search(s: Search, player: string, x: number, y: number, z: n
             if s.cops[ped] == nil and officer(ped, player) and not yes("ENTITY::IS_ENTITY_A_MISSION_ENTITY", "h->b", ped) and not yes("PED::IS_PED_IN_ANY_VEHICLE", "h,b,b,b->b", ped, false, false, false) then
                 s.cops[ped] = { walking = true, at = clock }
                 s.count += 1
-                if yes("ENTITY::DOES_ENTITY_EXIST", "h->b", s.body) then
+                local ox, oy, oz = place(s.body)
+                if ox ~= nil and stow.hidden[s.body] == nil and s.body ~= stow.body and apart(ox, oy, oz, s.x, s.y, s.z) < 10 then
                     call("TASK::TASK_GO_TO_ENTITY", "h,h,i32,f32,f32->", ped, s.body, 25000, 4.0, 2.0)
+                else -- taken away by now: they search where it was and do not know where it went
+                    s.cops[ped].walking = false
+                    call("TASK::TASK_WANDER_IN_AREA", "h,v3,f32,f32,f32,b->", ped, s.x, s.y, s.z, 25.0, 2.0, 6.0, false)
                 end
             end
         end
@@ -1098,7 +1347,7 @@ local function step_finder(f: Finder, player: string, x: number, y: number, z: n
     finder = nil
     for i = #bodies, 1, -1 do
         local ox, oy, oz = place(bodies[i].ped)
-        if ox == nil or apart(ox, oy, oz, bx, by, bz) < 60 then
+        if ox == nil or stow.hidden[bodies[i].ped] == nil and bodies[i].ped ~= stow.body and apart(ox, oy, oz, f.x, f.y, f.z) < 60 then
             table.remove(bodies, i)
         end
     end
@@ -1108,7 +1357,7 @@ local function step_finder(f: Finder, player: string, x: number, y: number, z: n
         return
     end
     say("the body is reported, officers search the area")
-    search = { x = bx, y = by, z = bz, body = f.body, till = clock + SEARCH, look = 0.0, seen = nil, cops = {}, count = 0 }
+    search = { x = f.x, y = f.y, z = f.z, body = f.body, till = clock + SEARCH, look = 0.0, seen = nil, cops = {}, count = 0 }
 end
 -- Whether you ran somebody over lately or just rammed a car.
 local function hit(name: string, seconds: number): boolean
@@ -1120,8 +1369,8 @@ local function suspected(player: string, x: number, y: number, z: number): boole
     if next(alarm) ~= nil or #witnesses > 0 or clock - loud_at < LOUD or clock - filmed_at < 240 or clock - seen_at < 240 or clock - attack_at < WINDOW or clock - report_at < 10 or clock - given_at < 10 or clock - scene_seen_at < 10 then
         return true
     end
-    if finder ~= nil and finder.known or rose_fighting then
-        return true
+    if finder ~= nil and finder.known or rose_fighting or stow.body ~= nil or clock - stow.put_at < 10 then
+        return true -- with a body on your shoulder the stars are for that
     end
     if hit("PLAYER::GET_TIME_SINCE_PLAYER_HIT_PED", LOUD) or hit("PLAYER::GET_TIME_SINCE_PLAYER_HIT_VEHICLE", 10) then
         return true
@@ -1137,7 +1386,7 @@ local function suspected(player: string, x: number, y: number, z: number): boole
             end
             for _, body in bodies do
                 local bx, by, bz = place(body.ped)
-                if bx ~= nil and apart(bx, by, bz, x, y, z) < 6 then
+                if bx ~= nil and stow.hidden[body.ped] == nil and apart(bx, by, bz, x, y, z) < 6 then
                     return true
                 end
             end
@@ -1227,17 +1476,33 @@ local function scene(player: string)
         step_finder(finder, player, x, y, z)
         return
     end
-    -- One body per turn.
-    body_turn = body_turn % #bodies + 1
-    local body = bodies[body_turn]
-    local bx, by, bz = place(body.ped)
+    -- One body per turn, past those that are hidden.
+    local body, bx, by, bz = nil :: any, nil :: number?, 0, 0
+    for _ = 1, #bodies do
+        body_turn = body_turn % #bodies + 1
+        body = bodies[body_turn]
+        bx, by, bz = place(body.ped)
+        if bx ~= nil and stow.hidden[body.ped] ~= nil then
+            body.at = clock -- once it is out again it can be found like a fresh one
+            body = nil
+        else
+            break
+        end
+    end
+    if body == nil then
+        return
+    end
     if bx == nil or clock - body.at > 300 then
+        stow.hidden[body.ped] = nil
         table.remove(bodies, body_turn)
         return
     end
     for _, ped in near(bx, by, bz, FIND) do
-        if ped ~= body.ped and alarm[ped] == nil and officer(ped, player) and sees(ped, body.ped, bx, by, bz) then
-            finder = { ped = ped, body = body.ped, since = clock, known = table.find(witnesses, ped) ~= nil }
+        if ped ~= body.ped and alarm[ped] == nil and officer(ped, player) and sees(ped, body.ped, bx, by, bz) and not stow.leaves(ped, body.ped, bx, by, bz) then
+            if settings.hide and stow.check(body.ped) then
+                return -- just put away
+            end
+            finder = { ped = ped, body = body.ped, since = clock, known = table.find(witnesses, ped) ~= nil, x = bx, y = by, z = bz }
             say("an officer found a body")
             if not yes("ENTITY::IS_ENTITY_A_MISSION_ENTITY", "h->b", ped) then
                 call("TASK::TASK_GO_TO_ENTITY", "h,h,i32,f32,f32->", ped, body.ped, 8000, 2.0, 2.0)
@@ -1330,7 +1595,7 @@ local function missed(player: string, level: number): boolean?
     if settings.bodies then
         for i = #bodies, 1, -1 do
             local ox, oy, oz = place(bodies[i].ped)
-            if ox == nil or apart(ox, oy, oz, best.x, best.y, best.z) < 60 then
+            if ox == nil or stow.hidden[bodies[i].ped] == nil and bodies[i].ped ~= stow.body and apart(ox, oy, oz, best.x, best.y, best.z) < 60 then
                 table.remove(bodies, i)
             end
         end
@@ -1475,6 +1740,7 @@ local function tick(dt: number)
             reset()
             drop_sweep()
             drop_scene(me)
+            stow.drop()
             level_before = -1 -- stars you have when it comes back on were there before
             rose_at = -1000.0
         end
@@ -1494,6 +1760,7 @@ local function tick(dt: number)
     read_objects(OBJECTS_PER_FRAME)
     if ped ~= me then
         drop_scene(if me ~= nil then ped else nil)
+        stow.drop()
         reset()
         me = ped
         next_state = 0.0
@@ -1517,12 +1784,16 @@ local function tick(dt: number)
         end
         if not free then
             drop_scene(ped)
+            stow.drop()
             reset()
         elseif not allowed then
             collect_bodies()
             collect_missing()
             pause()
         end
+    end
+    if free and settings.bodies and settings.hide then
+        stow.step(ped)
     end
     if free then
         miss(ped)
@@ -1562,7 +1833,7 @@ local function tick(dt: number)
     elseif bout.spent(foe, striking) then
         foe, striking = nil, false
     end
-    if not silenced and not firing and not recent and not quiet_open and #witnesses == 0 and foe == nil and victim == nil and next(alarm) == nil and clock - attack_at > AFTER then
+    if not silenced and not firing and not recent and not quiet_open and #witnesses == 0 and foe == nil and victim == nil and next(alarm) == nil and clock - attack_at > AFTER and stow.body == nil then
         cover(nil)
         stop_talking()
         was_shooting = false
@@ -1664,6 +1935,8 @@ end
 vise.on_tick(tick)
 vise.on_unload(function()
     drop_scene(me)
+    stow.drop()
+    stow.hints, stow.next, stow.put_at = 0, 0.0, -1000.0
     reset()
     drop_sweep()
     next_cameras = 0.0
@@ -1704,6 +1977,7 @@ if type(events) == "table" and type(events.on) == "function" then
                 if search ~= nil or finder ~= nil or #bodies > 0 then
                     drop_scene(me)
                 end
+                stow.drop()
                 -- What was there before the switch stays as it is.
                 level_before = -1
                 rose_at = -1000.0
@@ -1719,6 +1993,12 @@ if type(events) == "table" and type(events.on) == "function" then
         if type(data.talk) == "boolean" then
             settings.talk = data.talk
         end
+        if type(data.hide) == "boolean" then
+            if settings.hide and not data.hide then
+                stow.drop()
+            end
+            settings.hide = data.hide
+        end
         if type(data.log) == "boolean" then
             settings.log = data.log
         end
@@ -1728,4 +2008,4 @@ if type(events) == "table" and type(events.on) == "function" then
     end)
     pcall(events.emit, "ironman:ask", {})
 end
-say("0.4.1 ready")
+say("0.5.0 ready")
