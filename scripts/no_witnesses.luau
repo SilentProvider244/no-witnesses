@@ -1017,7 +1017,8 @@ local function purse(): number
     local ok, v = call("VISE::_ADD_CASH", "u32,i64->i64", talks.WALLET, 0)
     return if ok and type(v) == "number" and v >= 0 then v else 0
 end
-local function talked_round(ped: string, player: string, how: string)
+-- paid, rest: what left the wallet and what is still in it. The game does not show either by itself.
+local function talked_round(ped: string, player: string, how: string, paid: number?, rest: number?)
     if talks.waiting ~= nil and talks.waiting.ped == ped then
         talks.let_go(nil)
     end
@@ -1036,7 +1037,19 @@ local function talked_round(ped: string, player: string, how: string)
         call("TASK::CLEAR_PED_TASKS", "h,b->", ped, true)
         call("TASK::TASK_WANDER_STANDARD", "h,f32,i32->", ped, 10.0, 0)
     end
-    if left == 1 then
+    if paid ~= nil and rest ~= nil then
+        local more, mehr = "", ""
+        if left == 1 then
+            more, mehr = " One more saw you.", " Eine weitere Person hat dich gesehen."
+        elseif left > 1 then
+            more, mehr = string.format(" %d more saw you.", left), string.format(" %d weitere haben dich gesehen.", left)
+        end
+        tell(
+            string.format("Paid $%d, $%d left. The witness keeps quiet.%s", paid, rest, more),
+            string.format("%d $ bezahlt, noch %d $ übrig. Der Zeuge schweigt.%s", paid, rest, mehr),
+            5000
+        )
+    elseif left == 1 then
         tell("They keep quiet. One more saw you.", "Diese Person schweigt. Eine weitere hat dich gesehen.", 3000)
     elseif left > 1 then
         tell(string.format("They keep quiet. %d more saw you.", left), string.format("Diese Person schweigt. %d weitere haben dich gesehen.", left), 3000)
@@ -1093,9 +1106,10 @@ local function talk(player: string, armed: boolean)
                     end
                     -- Only money that really left the wallet buys anything.
                     if okm and type(after) == "number" and after >= 0 and after <= before - o.price then
-                        talked_round(o.ped, player, "money")
+                        say(string.format("the witness was paid $%d, the wallet had $%d and has $%d", before - after, before, after))
+                        talked_round(o.ped, player, "money", before - after, after)
                     else
-                        say(string.format("the wallet did not pay the witness, $%d in it", before))
+                        say(string.format("the wallet did not pay the witness, it had $%d and has $%d", before, purse()))
                         tell(string.format("You need $%d on you.", o.price), string.format("Du brauchst %d $ in bar.", o.price), 3000)
                     end
                 elseif type(talks.prompts.exists) == "function" then
