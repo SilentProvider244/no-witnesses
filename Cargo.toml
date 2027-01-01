@@ -1,7 +1,7 @@
 [package]
 name = "no-witnesses"
 description = "No Witnesses: a silenced kill nobody sees stays unknown, for PengVIn"
-version = "0.4.1"
+version = "0.4.2"
 edition = "2024"
 license = "GPL-3.0-or-later"
 publish = false

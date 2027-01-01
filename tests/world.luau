@@ -13,6 +13,7 @@ local function fresh()
 	W.cash, W.prompt, W.press, W.said, W.combat = 1000, nil, false, {}, nil
 	W.grab, W.stab, W.foe, W.punch, W.blade, W.gun = nil, nil, nil, false, false, false
 	W.thread, W.no_list = -77, false
+	W.deaf = {}
 	W.twice, W.list, W.mine, W.other = false, nil, false, nil
 end
 fresh()
@@ -44,6 +45,8 @@ N["PLAYER::_GET_PARTNER_PED"] = function() return W.partner or string.rep("\0", 
 N["WEAPON::_IS_PED_CURRENT_WEAPON_SILENCED"] = function() return W.silenced end
 N["PED::IS_PED_SHOOTING"] = function() return W.firing end
 N["PLAYER::GET_ENTITY_PLAYER_IS_FREE_AIMING_AT"] = function(_, b) if W.aim then buffer.writestring(b, 0, W.aim) return true end return false end
+N["PLAYER::IS_PLAYER_FREE_AIMING"] = function(p) assert(p == 0) return W.aim ~= nil end
+N["PED::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS"] = function(h, on) W.deaf[h] = on or nil end
 N["PLAYER::GET_PLAYER_TARGET_ENTITY"] = function(_, b) if W.lock then buffer.writestring(b, 0, W.lock) return true end return false end
 N["ENTITY::IS_ENTITY_A_PED"] = function(h) return W.peds[h] ~= nil and not W.peds[h].car end
 N["PED::GET_PED_IS_GRAPPLING"] = function() return W.grab ~= nil end
