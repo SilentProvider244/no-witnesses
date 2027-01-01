@@ -12,6 +12,8 @@ local function fresh()
 	W.cams, W.cam_sees, W.cam_broken, W.off, W.cam_near = {}, true, false, false, nil
 	W.cash, W.prompt, W.press, W.said, W.combat = 1000, nil, false, {}, nil
 	W.grab, W.stab, W.foe, W.punch, W.blade, W.gun = nil, nil, nil, false, false, false
+	W.thread, W.no_list = -77, false
+	W.twice, W.list, W.mine, W.other = false, nil, false, nil
 end
 fresh()
 local function add(n, x, y, face, cop)
@@ -28,7 +30,7 @@ N["PED::IS_PED_IN_ANY_VEHICLE"] = function(h, a, b, c) assert(a ~= nil and b ~= 
 N["ENTITY::IS_ENTITY_DEAD"] = function(h) return W.peds[h] ~= nil and W.peds[h].dead end
 N["PED::IS_PED_INCAPACITATED"] = function() return false end
 N["ENTITY::DOES_ENTITY_EXIST"] = function(h) return h == W.me or table.find(W.cams, h) ~= nil or W.peds[h] ~= nil end
-N["ENTITY::GET_ENTITY_COORDS"] = function(h) if h == W.me then return W.px, 0, 0 end local p = W.peds[h] return p.x, p.y, 0 end
+N["ENTITY::GET_ENTITY_COORDS"] = function(h) if h == W.me then return W.px, 0, 0 end if table.find(W.cams, h) then return W.px + 20, 0, 0 end local p = W.peds[h] return p.x, p.y, 0 end
 N["ENTITY::GET_ENTITY_FORWARD_VECTOR"] = function(h) local p = W.peds[h] return p.fx, p.fy, 0 end
 N["PED::IS_PED_HUMAN"] = function() return true end
 N["PED::_IS_PED_A_COP"] = function(h) return W.peds[h].cop end
@@ -63,13 +65,25 @@ N["PED::IS_PED_IN_COMBAT"] = function(h, t) assert(t == W.me) return W.peds[h].f
 N["PLAYER::SET_PLAYER_WANTED_LEVEL"] = function(_, n) W.wanted = math.min(n, W.cap or 5) W.set = (W.set or 0) + 1 end
 N["LAW::_DISCARD_CRIMES_OF_PED"] = function() W.discards += 1 W.reports = {} end
 N["LAW::_SUPPRESS_WITNESSES_FOR_PED"] = function(h, on) W.hidden[h] = on or nil end
-N["ITEMSETS::CREATE_ITEMSET"] = function() W.open = (W.open or 0) + 1 table.insert(W.sets, {}) return #W.sets end
-N["ITEMSETS::DESTROY_ITEMSET"] = function() W.open -= 1 end
+-- As in the game's code: whoever asks for a list while one is open gets that one, with everything that is in it,
+-- and a list holds 256. W.other fills it the way another script does that keeps its own open all the time.
+N["SCRIPT::GET_ID_OF_THIS_THREAD"] = function() return W.thread end
+N["ITEMSETS::CREATE_ITEMSET"] = function()
+	assert(W.thread ~= 0, "crash: no script of the game runs")
+	if W.no_list then return nil end
+	if W.list then if W.mine then W.twice = true end else table.insert(W.sets, {}) W.list = #W.sets end
+	W.mine = true return W.list
+end
+N["ITEMSETS::DESTROY_ITEMSET"] = function(s) if W.list == s then W.list, W.mine = nil, false end W.sets[s] = {} end
+local function into(set, h) if #W.sets[set] < 256 then table.insert(W.sets[set], h) end end
 N["ENTITY::_GET_ENTITIES_NEAR_POINT"] = function(x, y, _, r, set, kind)
-	if kind == 3 then for _, h in (if r < 30 and W.cam_near then W.cam_near else W.cams) do table.insert(W.sets[set], h) end return #W.sets[set] end
-	for _, h in W.order do local p = W.peds[h] if p and (p.x - x) ^ 2 + (p.y - y) ^ 2 <= r * r then table.insert(W.sets[set], h) end end
-	if W.full then table.sort(W.sets[set], function(a, b) return W.peds[a].x > W.peds[b].x end) end
-	return #W.sets[set]
+	assert(set == W.list, "not an open list")
+	local before, found = #W.sets[set], {}
+	if kind == 3 then W.asked = (W.asked or 0) + 1 for _, h in (if r < 30 and W.cam_near then W.cam_near else W.cams) do into(set, h) end return #W.sets[set] - before end
+	for _, h in W.order do local p = W.peds[h] if p and (p.x - x) ^ 2 + (p.y - y) ^ 2 <= r * r then table.insert(found, h) end end
+	if W.full then table.sort(found, function(a, b) return W.peds[a].x > W.peds[b].x end) end
+	for _, h in found do into(set, h) end
+	return #W.sets[set] - before
 end
 N["MISC::_GET_ENTITY_FROM_ITEM"] = function(i) return W.item[i] end
 N["ENTITY::GET_ENTITY_MODEL"] = function(h) return if h == H(200) then "0x000000000000A04A" elseif W.hulk and h == W.me then "0xFFFFcs_kyle_monster" else "0x0000000000000001" end
@@ -102,7 +116,7 @@ vise = {
 	log = function(s) table.insert(W.log, s) end,
 	on_tick = function(f) tick_fn = f end,
 	on_unload = function(f) unload_fn = f end,
-	events = { on = function(n, f) if n == "contractor_heat" then W_heat = f elseif n == "ironman:state" then W_suit = f else config_fn = f end end, emit = function() end },
+	events = { on = function(n, f) if n == "contractor_heat" then W_heat = f elseif n == "ironman:state" then W_suit = f elseif n == "cage_nights:state" then W_cage = f else config_fn = f end end, emit = function() end },
 	native = {
 		available = function() return true end,
 		handle_valid = function(h) return type(h) == "string" and #h == 16 and h ~= string.rep("\0", 16) end,
@@ -117,7 +131,9 @@ local function run(sec)
 			if r.by.dead then table.remove(W.reports, i) elseif W.t >= r.at then W.wanted = math.max(W.wanted, 1) table.remove(W.reports, i) end
 		end
 		if W.nag and W.t >= W.nag then W.wanted = 2 if not W.stubborn then W.nag = nil end end
+		if W.other and W.list == nil then table.insert(W.sets, table.create(W.other, string.rep("\0", 15) .. "D")) W.list, W.mine = #W.sets, false end
 		tick_fn(0.02)
+		assert(W.list == nil or not W.mine, "a list is left open")
 		if W.insist and W.insist_until and W.t < W.insist_until then W.wanted = 2 end
 	end
 end

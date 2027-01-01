@@ -1,5 +1,5 @@
 --!strict
--- No Witnesses 0.4.0, SilentProvider244, GPL-3.0-or-later.
+-- No Witnesses 0.4.1, SilentProvider244, GPL-3.0-or-later.
 -- The game already lets people report what they saw. What it lacks is the case where nobody did: a
 -- silent kill of an officer brings stars at once. While you hold a silenced weapon or go for someone
 -- with your hands or a blade, and nobody but your target sees you, this script takes you out of the game's own witness check. As soon as
@@ -82,7 +82,7 @@ local cameras: { string } = {}
 local is_camera: { [string]: boolean } = {}
 local models_at = 0.0
 local next_cameras = 0.0
-type Sweep = { set: number, i: number, count: number, x: number, y: number, z: number, half: boolean, found: { string } }
+type Sweep = { i: number, count: number, x: number, y: number, z: number, half: boolean, found: { string } }
 local sweep: Sweep? = nil -- a look for cameras that is still going on
 local cameras_told = 0
 local camera_met = false -- the first one goes to the log
@@ -166,11 +166,16 @@ local function quiet_now(ped: string): boolean
     local t = talks.done[ped]
     return t ~= nil and clock - t.at < talks.KEEP
 end
+-- The game names its language by the hash of "de" or "de-de"; some builds count them instead.
+local GERMAN: { [number]: boolean } = { [2] = true, [0x64CB58DA] = true, [0x2FCD635A] = true }
+local function words(english: string, german: string): string
+    local ok, id = call("LOCALIZATION::GET_CURRENT_LANGUAGE", "->i32")
+    return if ok and GERMAN[id] then german else english
+end
 local function tell(english: string, german: string, ms: number)
     local sub = (vise :: any).subtitle
     if type(sub) == "table" and type(sub.show) == "function" then
-        local ok, id = call("LOCALIZATION::GET_CURRENT_LANGUAGE", "->i32")
-        pcall(sub.show, if ok and id == 2 then german else english, ms)
+        pcall(sub.show, words(english, german), ms)
     end
 end
 local function drop_offer()
@@ -249,9 +254,31 @@ local function has_powers(ped: string): boolean
 end
 
 local CROWD = 80 -- the most people read from one query
+local LIST = 256 -- what the game's lists hold
+-- All scripts here share one list: whoever asks for one while another is open gets that one, with what is in it. So
+-- one that is not empty is closed first; the script it belongs to has to make a new one anyway. Ours never stays
+-- open beyond the call that made it: while it did, people asked for came back empty, and nobody was a witness.
+local function open_list(): (number?, number)
+    local first = 0
+    for _ = 1, 2 do
+        local okc, set = call("ITEMSETS::CREATE_ITEMSET", "b->i32", true)
+        if not okc or type(set) ~= "number" then
+            return nil, 0
+        end
+        local oks, size = call("ITEMSETS::GET_ITEMSET_SIZE", "i32->i32", set)
+        first = if oks and type(size) == "number" then size else 0
+        if first == 0 then
+            return set, 0
+        end
+        call("ITEMSETS::DESTROY_ITEMSET", "i32->", set)
+    end
+    return nil, first
+end
+local blind = false -- the last question for people got no answer: that is not the same as nobody
 local function collect(x: number, y: number, z: number, radius: number, out: { string }, known: { [string]: boolean }): boolean
-    local okc, set = call("ITEMSETS::CREATE_ITEMSET", "b->i32", true)
-    if not okc or type(set) ~= "number" then
+    local set = open_list()
+    if set == nil then
+        blind = true
         return false
     end
     local full = false
@@ -274,6 +301,7 @@ local function collect(x: number, y: number, z: number, radius: number, out: { s
     return full
 end
 local function near(x: number, y: number, z: number, radius: number): { string }
+    blind = false
     local out: { string } = {}
     local known: { [string]: boolean } = {}
     -- In a crowd one query leaves people out: look again closer in, so nobody beside you is missed.
@@ -400,34 +428,32 @@ local function camera_works(cam: string): boolean
         and not yes("OBJECT::_HAS_OBJECT_BEEN_DAMAGED", "h->b", cam)
 end
 -- There can be hundreds of objects around, so they are read a few per frame.
-local OBJECTS_READ = 400 -- the most from one query
+local OBJECTS_READ = LIST -- the most from one query
 local OBJECTS_PER_FRAME = 40
 local function drop_sweep()
-    if sweep ~= nil then
-        call("ITEMSETS::DESTROY_ITEMSET", "i32->", sweep.set)
-        sweep = nil
-    end
+    sweep = nil
 end
 local function start_sweep(x: number, y: number, z: number, half: boolean, found: { string })
-    local okc, set = call("ITEMSETS::CREATE_ITEMSET", "b->i32", true)
-    if not okc or type(set) ~= "number" then
-        return
-    end
-    local count = 0
-    if call("ENTITY::_GET_ENTITIES_NEAR_POINT", "v3,f32,i32,i32->i32", x, y, z, if half then CAMERA_SIGHT * 0.5 else CAMERA_SIGHT, set, OBJECTS) then
-        local oks, size = call("ITEMSETS::GET_ITEMSET_SIZE", "i32->i32", set)
-        count = if oks and type(size) == "number" then size else 0
-    end
-    sweep = { set = set, i = 0, count = count, x = x, y = y, z = z, half = half, found = found }
+    sweep = { i = 0, x = x, y = y, z = z, half = half, found = found }
 end
 local function read_objects(most: number)
     local s = sweep
     if s == nil then
         return
     end
-    local last = math.min(s.count, OBJECTS_READ, s.i + most)
+    local set = open_list()
+    if set == nil then
+        sweep = nil -- the next look starts over
+        return
+    end
+    local count = 0
+    if call("ENTITY::_GET_ENTITIES_NEAR_POINT", "v3,f32,i32,i32->i32", s.x, s.y, s.z, if s.half then CAMERA_SIGHT * 0.5 else CAMERA_SIGHT, set, OBJECTS) then
+        local oks, size = call("ITEMSETS::GET_ITEMSET_SIZE", "i32->i32", set)
+        count = if oks and type(size) == "number" then size else 0
+    end
+    local last = math.min(count, OBJECTS_READ, s.i + most)
     while s.i < last do
-        local oki, item = call("ITEMSETS::GET_INDEXED_ITEM_IN_ITEMSET", "i32,i32->i32", s.i, s.set)
+        local oki, item = call("ITEMSETS::GET_INDEXED_ITEM_IN_ITEMSET", "i32,i32->i32", s.i, set)
         s.i += 1
         local oke, ent = false, nil :: any
         if oki and item ~= nil then
@@ -445,14 +471,22 @@ local function read_objects(most: number)
             end
         end
     end
-    if s.i < math.min(s.count, OBJECTS_READ) then
+    call("ITEMSETS::DESTROY_ITEMSET", "i32->", set)
+    if s.i < math.min(count, OBJECTS_READ) then
         return
     end
-    drop_sweep()
-    if s.count >= OBJECTS_READ and not s.half then
+    sweep = nil
+    if count >= OBJECTS_READ and not s.half then
         start_sweep(s.x, s.y, s.z, true, s.found) -- more than one query is read for: once more closer in
-        if sweep ~= nil then
-            return
+        return
+    end
+    -- The order may change from frame to frame: one that was there a moment ago and still is stays.
+    for _, cam in cameras do
+        if #s.found < 8 and table.find(s.found, cam) == nil and valid(cam) and yes("ENTITY::DOES_ENTITY_EXIST", "h->b", cam) then
+            local ok, x, y, z = call("ENTITY::GET_ENTITY_COORDS", "h,b->v3", cam, true)
+            if ok and type(x) == "number" and math.sqrt((x - s.x) ^ 2 + (y - s.y) ^ 2 + (z - s.z) ^ 2) < (if s.half then CAMERA_SIGHT * 0.5 else CAMERA_SIGHT) then
+                table.insert(s.found, cam)
+            end
         end
     end
     cameras = s.found
@@ -544,7 +578,11 @@ local function look(player: string, now: boolean?)
     local ok, x, y, z = call("ENTITY::GET_ENTITY_COORDS", "h,b->v3", player, true)
     if ok and type(x) == "number" then
         local okp, partner = call("PLAYER::_GET_PARTNER_PED", "->h")
-        for _, ped in near(x, y, z, settings.sight) do
+        local people = near(x, y, z, settings.sight)
+        if blind then
+            return -- whoever saw you a moment ago still does
+        end
+        for _, ped in people do
             if ped ~= player and not (okp and ped == partner) then
                 check_alarm(ped, player)
                 local first = hit_first[ped]
@@ -686,6 +724,13 @@ local function act(player: string, quiet: boolean)
     end
     look(player, true)
     if wanted_before > 0 then
+        return
+    end
+    if blind then
+        forget_shot()
+        cover(nil)
+        loud_at = clock -- nobody knows who saw it: nothing is taken back for a while
+        say("the game does not say who is around, it decides")
         return
     end
     if filmed and aimed == nil and victim == nil then
@@ -884,9 +929,8 @@ local function talk(player: string, armed: boolean)
     end
     if talks.offer == nil and dist <= talks.PAY and clock >= talks.again then
         local price = talks.PRICE
-        local okl, id = call("LOCALIZATION::GET_CURRENT_LANGUAGE", "->i32")
-        local words = if okl and id == 2 then string.format("Bestechen (%d $)", price) else string.format("Bribe ($%d)", price)
-        local okp, prompt = pcall(talks.prompts.on, best, words, 0, 0, 0.3)
+        local label = words(string.format("Bribe ($%d)", price), string.format("Bestechen (%d $)", price))
+        local okp, prompt = pcall(talks.prompts.on, best, label, 0, 0, 0.3)
         if okp and type(prompt) == "number" then
             talks.offer = { ped = best, id = prompt, price = price }
         else
@@ -1099,7 +1143,7 @@ local function suspected(player: string, x: number, y: number, z: number): boole
             end
         end
     end
-    return false
+    return blind
 end
 -- A body on its own is no proof: stars that come from it alone are taken back.
 local function body_only(player: string): boolean
@@ -1227,7 +1271,7 @@ local function watched_at(player: string, x: number, y: number, z: number): bool
             return true
         end
     end
-    return on_camera(player)
+    return blind or on_camera(player)
 end
 local function fought(player: string, x: number, y: number, z: number): boolean
     for _, ped in near(x, y, z, 60) do
@@ -1235,7 +1279,7 @@ local function fought(player: string, x: number, y: number, z: number): boolean
             return true
         end
     end
-    return false
+    return blind
 end
 -- Where the game sends its units, if it says so.
 local function response(player: string): (number?, number, number)
@@ -1354,8 +1398,77 @@ local function miss(player: string)
     end
 end
 
+-- A bout in a Cage Nights ring is a sport: no blow in it is an attack, and nobody there is a witness. Cage
+-- Nights says so again every two seconds; when that stops, the bout counts as over.
+local bout = {
+    time = 0.0, heard = nil :: number?, paused = false, SILENCE = 6.0,
+    CALM = 6.0, -- blows this soon after a bout still belong to it
+    REST = 60.0, -- and blows at whoever was in the ring with you for this long
+    look = 0.0, ended = -1000.0,
+    rivals = {} :: { [string]: boolean },
+    swing = false, -- a blow that was under way before the mod carried on
+}
+-- The mod's own clock stands still meanwhile, so whatever was going on before is the same after it.
+function bout.holds(step: number): boolean
+    bout.time += step
+    if bout.heard ~= nil and bout.time - bout.heard > bout.SILENCE then
+        bout.heard = nil
+    end
+    local now = bout.heard ~= nil
+    if now and bout.time >= bout.look and me ~= nil and valid(me) then
+        bout.look = bout.time + 0.5
+        local ok, foe = call("PED::GET_MELEE_TARGET_FOR_PED", "h->h", me)
+        if ok and valid(foe) then
+            bout.rivals[foe] = true
+        end
+    end
+    if now ~= bout.paused then
+        bout.paused = now
+        say(if now then "paused: a bout in the ring" else "the bout is over")
+        if now then
+            collect_bodies()
+            collect_missing()
+            pause()
+            bout.rivals = {}
+        else
+            bout.ended = clock
+            if me ~= nil then
+                local x, y, z = place(me)
+                if x ~= nil then
+                    for _, ped in near(x, y, z, 15) do
+                        if down(ped) then
+                            bout.rivals[ped] = true -- went down in the ring, whoever did it
+                        end
+                    end
+                end
+            end
+            was_shooting = false
+            level_before, missing_before = -1, -1 -- stars from the bout are not ours to judge
+            rose_at, missing_rose = -1000.0, -1000.0
+        end
+    end
+    return now
+end
+
+-- Whether a blow is none of an attack's: it belongs to the bout, or began before the mod carried on.
+function bout.spent(foe: string, striking: boolean): boolean
+    local since = clock - bout.ended
+    if since < bout.CALM then
+        bout.swing = striking
+        return true
+    end
+    if not striking then
+        bout.swing = false
+    end
+    return bout.swing or since < bout.REST and bout.rivals[foe] == true
+end
+
 local function tick(dt: number)
-    clock += if dt == dt and dt > 0 then math.min(dt, 0.25) else 0.016
+    local step = if dt == dt and dt > 0 then math.min(dt, 0.25) else 0.016
+    if settings.enabled and vise.native.available() and bout.holds(step) then
+        return
+    end
+    clock += step
     if not settings.enabled or not vise.native.available() then
         if was_on then
             was_on = false
@@ -1368,11 +1481,17 @@ local function tick(dt: number)
         return
     end
     was_on = true
-    read_objects(OBJECTS_PER_FRAME)
+    -- While a save loads no script of the game runs, and asking for a list then reaches into nothing.
+    local okt, thread = call("SCRIPT::GET_ID_OF_THIS_THREAD", "->i32")
+    if not okt or type(thread) ~= "number" or thread == 0 then
+        drop_sweep()
+        return
+    end
     local ok, ped = call("PLAYER::PLAYER_PED_ID", "->h")
     if not ok or not valid(ped) then
         return
     end
+    read_objects(OBJECTS_PER_FRAME)
     if ped ~= me then
         drop_scene(if me ~= nil then ped else nil)
         reset()
@@ -1388,6 +1507,9 @@ local function tick(dt: number)
         end
         watch_stars(ped)
         local can, now = may_run(ped)
+        if can and not free then
+            bout.swing = true -- a blow from a mission or a scene
+        end
         free = can
         if now ~= allowed then
             allowed = now
@@ -1434,6 +1556,11 @@ local function tick(dt: number)
     local foe, striking = melee(ped)
     if foe ~= nil and not striking and foe ~= victim and not silenced and yes("WEAPON::IS_PED_ARMED", "h,i32->b", ped, 4) then
         foe = nil -- standing close with a loud gun is not a quiet attack
+    end
+    if foe == nil then
+        bout.swing = false
+    elseif bout.spent(foe, striking) then
+        foe, striking = nil, false
     end
     if not silenced and not firing and not recent and not quiet_open and #witnesses == 0 and foe == nil and victim == nil and next(alarm) == nil and clock - attack_at > AFTER then
         cover(nil)
@@ -1543,6 +1670,7 @@ vise.on_unload(function()
     seen_at = -1000.0
     filmed_at = -1000.0
     talks.hints, talks.hinted, talks.last = 0, -1000.0, -1000.0
+    bout.heard, bout.paused, bout.ended, bout.rivals, bout.swing = nil, false, -1000.0, {}, false
 end)
 
 local events = (vise :: any).events
@@ -1557,6 +1685,11 @@ if type(events) == "table" and type(events.on) == "function" then
         if type(p) == "table" and type(p.on) == "boolean" then
             suit = p.on
             next_state = 0.0
+        end
+    end)
+    pcall(events.on, "cage_nights:state", function(p: any)
+        if type(p) == "table" and type(p.on) == "boolean" then
+            bout.heard = if p.on then bout.time else nil
         end
     end)
     pcall(events.on, "no_witnesses:config", function(data: any)
@@ -1595,4 +1728,4 @@ if type(events) == "table" and type(events.on) == "function" then
     end)
     pcall(events.emit, "ironman:ask", {})
 end
-say("0.4.0 ready")
+say("0.4.1 ready")

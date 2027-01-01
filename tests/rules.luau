@@ -4,7 +4,7 @@ local function test(name, f)
 	config_fn({ enabled = true, sight = 50, bodies = true, cameras = true, log = true })
 	local ok, err = pcall(f)
 	unload_fn() -- also ends a look for cameras that is still going on
-	if ok and (W.open or 0) ~= 0 then ok, err = false, "itemset left open" end
+	if ok and W.list and W.mine then ok, err = false, "itemset left open" end
 	for _, l in W.log do if string.find(l, "command failed") then ok, err = false, l end end
 	count += 1
 	if not ok then failed += 1 print("FAILED " .. name .. ": " .. tostring(err)) for _, l in W.log do print("   " .. l) end end
@@ -403,11 +403,37 @@ local function things(n, at)
 	W.cams = {} for i = 1, n do W.cams[i] = if i == at then H(200) else string.rep("\0", 14) .. string.char(1 + i // 250) .. string.char(i % 250) end
 end
 test("a camera among hundreds of objects is found while you walk", function()
-	things(390, 390) add(2, 12, 0, AWAY, true) run(2) assert(said("1 camera(s) near") and W.open <= 1)
+	things(250, 250) add(2, 12, 0, AWAY, true) run(2) assert(said("1 camera(s) near"))
+end)
+test("somebody who sees you all along is seen all along, also while cameras are looked for", function()
+	things(390, nil) add(2, 12, 0, AWAY, true) add(3, 15, 3, TO_ME, false) run(0.3) assert(not W.hidden[W.me])
+	for _ = 1, 200 do run(0.02) assert(not W.hidden[W.me], "overlooked") end assert(not W.twice, "two lists at once")
+end)
+test("whenever you strike, the witness counts", function()
+	things(390, nil) local w = add(3, 15, 3, TO_ME, false) local seen = 0
+	for i = 1, 12 do W.log = {} local v = add(20 + i, 12, 0, AWAY, false) run(0.37) W.aim = v.h run(0.02 * i) W.firing = true v.dead = true run(0.06) W.firing = false W.aim = nil if said("seen by 1") then seen += 1 end W.reports = {} run(0.3) end
+	assert(seen == 12, seen)
+end)
+for _, n in { 60, 200, 256 } do test("another script keeps its list open with " .. n .. " doors in it", function()
+	W.other = n things(200, 180) local w = add(3, 15, 3, TO_ME, false) run(0.4) assert(not W.hidden[W.me])
+	for _ = 1, 150 do run(0.02) assert(not W.hidden[W.me], "overlooked") end assert(said("1 camera(s) near"))
+end) end
+test("no script of the game runs while it loads: nothing is asked", function()
+	things(200, nil) add(2, 12, 0, AWAY, true) add(3, 15, 3, TO_ME, false) run(0.5) W.thread = 0 run(3) W.thread = -78 run(1) assert(not W.hidden[W.me])
+	shoot(W.peds[H(2)]) assert(said("seen by 1"))
+end)
+test("the game does not say who is around: that does not mean nobody", function()
+	local c = add(2, 12, 0, AWAY, true) run(0.5) W.no_list = true shoot(c) W.wanted = 2 run(5) assert(W.wanted == 2 and W.clears == 0 and W.discards == 0 and said("does not say who is around"))
+end)
+test("a moment without an answer: the witness from before still counts", function()
+	add(2, 12, 0, AWAY, true) add(3, 15, 3, TO_ME, false) run(0.5) assert(not W.hidden[W.me]) W.no_list = true run(0.5) assert(not W.hidden[W.me])
+end)
+test("a camera is still found with people around", function()
+	things(250, 250) add(2, 12, 0, AWAY, true) add(3, 15, 3, TO_ME, false) run(3) assert(said("1 camera(s) near") and not W.twice)
 end)
 test("an attack does not wait for the look for cameras", function()
-	things(390, 390) local a = add(2, 12, 0, AWAY, true) local n = 0 repeat run(0.02) n += 1 until W.open == 1 or n > 100
-	assert(W.open == 1 and not said("camera(s) near")) W.aim = a.h W.firing = true a.dead = true run(0.02) assert(said("a camera saw")) W.firing = false W.aim = nil
+	things(250, 250) local a = add(2, 12, 0, AWAY, true) W.asked = 0 local n = 0 repeat run(0.02) n += 1 until W.asked == 1 or n > 100
+	assert(W.asked == 1 and not said("camera(s) near")) W.aim = a.h W.firing = true a.dead = true run(0.02) assert(said("a camera saw")) W.firing = false W.aim = nil
 end)
 -- Witnesses who are talked round. The victim stands at 12 m, the witness beside it and looks at you.
 local function seen_kill(cop, n)
@@ -448,9 +474,12 @@ test("money: asked, paid, quiet", function()
 	local w = seen_kill() put_away() walk_to(w) run(0.5) assert(W.prompt and W.prompt.text == "Bribe ($250)" and W.tasks[w.h] == "listen")
 	W.press = true run(0.3) assert(W.cash == 750 and W.prompt == nil and #W.reports == 0) run(20) assert(W.wanted == 0 and W.cash == 750 and W.tasks[w.h] == "free")
 end)
-test("the words follow the game", function()
-	W.lang = 2 local w = seen_kill() put_away() walk_to(w) run(0.5) local t = W.prompt and W.prompt.text W.press = true run(0.3) W.lang = nil assert(t == "Bestechen (250 $)" and W.cash == 750 and W.said[#W.said] == "Niemand wird reden.")
-end)
+for _, id in { 2, 1691048154, 801989466 } do test("the words follow the game: German as " .. id, function()
+	W.lang = id local w = seen_kill() put_away() walk_to(w) run(0.5) local t = W.prompt and W.prompt.text W.press = true run(0.3) W.lang = nil assert(t == "Bestechen (250 $)" and W.cash == 750 and W.said[#W.said] == "Niemand wird reden.")
+end) end
+for _, id in { 1, 0, 1194402465 } do test("any other language gets English: " .. id, function()
+	W.lang = id local w = seen_kill() put_away() walk_to(w) run(0.5) local t = W.prompt and W.prompt.text W.press = true run(0.3) W.lang = nil assert(t == "Bribe ($250)" and W.said[#W.said] == "Nobody will talk.")
+end) end
 test("no money, no silence", function()
 	W.cash = 100 local w = seen_kill() put_away() walk_to(w) run(0.5) W.press = true run(0.3) assert(W.cash == 100 and #W.reports == 1) run(8) assert(W.wanted == 1)
 end)
@@ -506,6 +535,71 @@ test("with the setting off it is as before", function()
 end)
 test("a mission takes the offer away", function()
 	local w = seen_kill() put_away() walk_to(w) run(0.5) assert(W.prompt) W.mission = true run(1) assert(not W.prompt)
+end)
+-- A bout in the ring: blows with the fist in front of people who watch.
+local function bout_for(sec) for _ = 1, sec / 2 do W_cage({ on = true }) run(2) end end
+local function blows(p) W.silenced = false W.foe = p.h run(0.2) W.punch = true run(0.3) end
+local function hinted() for _, t in W.said do if string.find(t, "Somebody saw you") then return true end end return false end
+test("blows in front of somebody outside the ring: an attack", function()
+	local a = add(2, 2, 0, TO_ME, false) add(3, 8, 2, TO_ME, false) blows(a) run(2) assert(said("seen by 1") and hinted())
+end)
+test("the same in a bout: no witness, no hint, no cover, nothing discarded", function()
+	local a = add(2, 2, 0, TO_ME, false) add(3, 8, 2, TO_ME, false) W_cage({ on = true }) run(0.1) blows(a) bout_for(20) a.dead = true bout_for(4)
+	assert(not said("quiet attack") and not hinted() and W.discards == 0 and W.clears == 0 and W.hidden[W.me] == nil and not W.prompt)
+	W.punch, W.foe = false, nil W_cage({ on = false }) run(5) assert(not said("quiet attack") and not hinted() and W.discards == 0 and said("the bout is over"))
+end)
+test("after the bout it works again at once", function()
+	bout_for(10) W_cage({ on = false }) W.silenced = true run(0.5) local c = add(2, 12, 0, AWAY, true) shoot(c) run(8) assert(W.wanted == 0 and W.discards == 1)
+end)
+test("the word from the ring stops: over after six seconds, not before", function()
+	local a = add(2, 2, 0, TO_ME, false) add(3, 8, 2, TO_ME, false) W_cage({ on = true }) run(5) blows(a) assert(not said("seen by")) W.punch, W.foe = false, nil run(1.5) assert(said("the bout is over"))
+	run(6) local b = add(20, 2, 1, TO_ME, false) a.los = false blows(b) run(1) assert(said("seen by 1"))
+end)
+-- The bout ends in the middle of a blow, the other one goes down, and thirty people look on.
+local function ring_end(stays_up)
+	local a = add(2, 2, 0, TO_ME, false) for i = 3, 12 do add(i, 6 + i, i % 5 - 2, TO_ME, false) end W_cage({ on = true }) run(0.1) blows(a) bout_for(6)
+	if not stays_up then a.dead = true end W_cage({ on = false }) return a
+end
+local function nothing_counted() assert(not said("quiet attack") and not hinted() and W.discards == 0 and W.clears == 0 and W.hidden[W.me] == nil, "counted") end
+test("the last blow of a bout is none of an attack's, though he is not out yet", function()
+	ring_end(true) run(3) W.punch = false run(8) nothing_counted()
+end)
+test("the same when he lies on the ground", function()
+	ring_end(false) run(3) W.punch = false run(8) nothing_counted()
+end)
+test("a flurry that goes on past the calm is still the same", function()
+	local a = ring_end(true) W.foe = nil local b = add(20, 2, 1, TO_ME, false) run(1) W.foe = b.h run(8) nothing_counted()
+end)
+test("another blow at the one from the ring a little later", function()
+	local a = ring_end(true) W.punch = false run(10) W.punch = true run(1) W.punch = false run(3) nothing_counted()
+end)
+test("somebody else later: an attack", function()
+	ring_end(true) W.punch, W.foe = false, nil run(10) local b = add(20, 2, 1, TO_ME, false) blows(b) run(1) assert(said("quiet attack, seen by"))
+end)
+test("the one from the ring a good minute later: an attack", function()
+	local a = ring_end(true) W.punch = false run(62) W.punch = true run(1) assert(said("quiet attack, seen by"))
+end)
+test("a shot right after the bout counts", function()
+	ring_end(true) W.punch, W.foe = false, nil run(1) W.silenced = true local b = add(20, 12, 4, AWAY, false) shoot(b) run(1) assert(said("quiet attack, seen by"))
+end)
+test("a blow from a mission that goes on after it does not count, the next one does", function()
+	local a = add(2, 2, 0, TO_ME, false) add(3, 8, 2, TO_ME, false) W.mission = true run(1) blows(a) run(1) W.mission = false run(2) nothing_counted() W.punch = false run(0.5) W.punch = true run(1) assert(said("quiet attack, seen by"))
+end)
+test("stars from the bout stay", function()
+	local a, b = scene_of(3) W.px = -150 b.blos = true run(12) assert(said("search the area")) bout_for(4) W.wanted = 2 bout_for(4) W_cage({ on = false }) run(5) assert(W.wanted == 2 and W.clears == 0 and W.discards <= 1)
+end)
+test("the cover goes when the bout begins", function()
+	run(1) assert(W.hidden[W.me]) W_cage({ on = true }) run(0.1) assert(W.hidden[W.me] == nil)
+end)
+test("a witness from before is still one after it, however long it took", function()
+	local v = add(2, 12, 0, AWAY, false) local w = add(3, 14, 2, TO_ME, false) shoot(v) run(0.5) W.reports = {} bout_for(100) W_cage({ on = false }) run(0.5) assert(W.discards == 0)
+	W.px = 8 W.aim = w.h run(1.5) W.aim = nil assert(said("keeps quiet (gun)"))
+end)
+test("an officer on his way to report still does so after it", function()
+	local v = add(2, 12, 0, AWAY, false) shoot(v) run(0.5) local o = add(3, 10, 3, TO_ME, true) o.fights = true run(1) assert(said("is on to you")) bout_for(20) assert(W.wanted == 0) W_cage({ on = false }) run(8) assert(W.wanted == 2)
+end)
+test("nonsense from the ring changes nothing", function()
+	W_cage(nil) W_cage({}) W_cage({ on = 1 }) run(1) assert(not said("paused: a bout"))
 end)
 print(string.format("%d rules, %d failed", count, failed))
 if failed > 0 then error("failed") end
