@@ -1,5 +1,5 @@
 --!strict
--- No Witnesses 0.5.0, SilentProvider244, GPL-3.0-or-later.
+-- No Witnesses 0.5.1, SilentProvider244, GPL-3.0-or-later.
 -- The game already lets people report what they saw. What it lacks is the case where nobody did: a
 -- silent kill of an officer brings stars at once. While you hold a silenced weapon or go for someone
 -- with your hands or a blade, and nobody but your target sees you, this script takes you out of the game's own witness check. As soon as
@@ -157,6 +157,7 @@ local talks = {
     watched = false, -- somebody who was talked round sees you right now
     told = -1000.0, hints = 0, hinted = -1000.0,
     last = -1000.0, -- when somebody was last talked round
+    paid = false, -- and whether that took money
     prompts = nil :: any,
 }
 do
@@ -273,8 +274,12 @@ function stow.car(ped: string): string?
     end
     return nil
 end
+function stow.has_boot(car: string): boolean
+    return yes("VEHICLE::_DOES_VEHICLE_HAVE_DOOR", "h,i32->b", car, stow.BOOT)
+end
 function stow.lid(car: string): number
-    if yes("VEHICLE::_IS_VEHICLE_DOOR_BROKEN", "h,i32->b", car, stow.BOOT) then
+    -- For a door that is not there the game says 0, which would be shut.
+    if not stow.has_boot(car) or yes("VEHICLE::_IS_VEHICLE_DOOR_BROKEN", "h,i32->b", car, stow.BOOT) then
         return 1.0
     end
     local ok, ratio = call("VEHICLE::GET_VEHICLE_DOOR_ANGLE_RATIO", "h,i32->f32", car, stow.BOOT)
@@ -297,7 +302,7 @@ function stow.check(ped: string): boolean
             local since = stow.open[ped]
             if since == nil then
                 stow.open[ped] = clock
-            elseif since >= 0 and clock - since > 3.0 then
+            elseif since >= 0 and clock - since > 3.0 and stow.has_boot(car) then
                 stow.open[ped] = -1
                 tell("Shut the boot, or an officer will see the body.", "Mach die Klappe zu, sonst sieht ein Polizist die Leiche.", 4000)
             end
@@ -503,6 +508,10 @@ local function sees(ped: string, player: string, x: number, y: number, z: number
     return yes("ENTITY::HAS_ENTITY_CLEAR_LOS_TO_ENTITY", "h,h,b,b->b", ped, player, true, false)
 end
 
+-- At the wheel or beside it: orders for people on foot would stop the car in the road.
+local function riding(ped: string): boolean
+    return yes("PED::IS_PED_IN_ANY_VEHICLE", "h,b,b,b->b", ped, false, false, false)
+end
 -- Held from behind or in the middle of a stealth kill: in no position to call anyone.
 local function held(ped: string): boolean
     return yes("PED::GET_PED_IS_BEING_GRAPPLED", "h->b", ped) or yes("PED::IS_PED_BEING_STEALTH_KILLED", "h->b", ped)
@@ -976,19 +985,26 @@ local function check_witnesses(player: string, wanted: number)
         return
     end
     for _, ped in witnesses do
+        if quiet_now(ped) then
+            continue -- wherever they are by now
+        end
         if not valid(ped) or not yes("ENTITY::DOES_ENTITY_EXIST", "h->b", ped) then
             witnesses = {} -- got away
             detail("a witness got away")
             return
         end
-        if not quiet_now(ped) and not down(ped) then
+        if not down(ped) then
             return
         end
     end
-    if #seers == 0 and not alarmed() and clock - loud_at > LOUD then
+    -- Whoever merely passes by while you pay has seen nothing. A threat is different: that they do see.
+    local paid = talks.paid and clock - talks.last < WITNESS_TIME
+    if (#seers == 0 or paid) and not alarmed() and clock - loud_at > LOUD then
         witnesses = {}
-        quiet_at = clock
-        quiet_open = true
+        if #seers == 0 then
+            quiet_at = clock
+            quiet_open = true
+        end
         if late_at < attack_at then
             seen_at = -1000.0 -- nobody else came by and saw you
         end
@@ -1023,7 +1039,7 @@ local function talked_round(ped: string, player: string, how: string, paid: numb
         talks.let_go(nil)
     end
     talks.done[ped] = { at = clock, flee = if how == "gun" then clock + talks.COWER else nil }
-    talks.last = clock
+    talks.last, talks.paid = clock, how == "money"
     local left = 0
     for _, other in witnesses do
         if not quiet_now(other) and valid(other) and not down(other) then
@@ -1033,7 +1049,7 @@ local function talked_round(ped: string, player: string, how: string, paid: numb
     say(string.format("a witness keeps quiet (%s), %d left", how, left))
     if how == "gun" then
         call("TASK::TASK_COWER", "h,i32,h,i32->", ped, math.floor(talks.COWER * 1000), player, 0)
-    else
+    elseif not riding(ped) then
         call("TASK::CLEAR_PED_TASKS", "h,b->", ped, true)
         call("TASK::TASK_WANDER_STANDARD", "h,f32,i32->", ped, 10.0, 0)
     end
@@ -1157,7 +1173,7 @@ local function talk(player: string, armed: boolean)
         talks.because(string.format("the nearest witness is more than %.0f m away", talks.STOP))
         return
     end
-    if talks.waiting == nil and (talks.stopped[best] or 0) < talks.TIMES then
+    if talks.waiting == nil and (talks.stopped[best] or 0) < talks.TIMES and not riding(best) then
         talks.stopped[best] = (talks.stopped[best] or 0) + 1
         talks.waiting = { ped = best, till = clock + talks.WAIT }
         call("PED::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", "h,b->", best, true)
@@ -1185,7 +1201,11 @@ end
 -- Whoever had the gun on them runs once they dare to. Holding a gun on somebody may count as something by itself.
 local function after_talk(player: string)
     for ped, t in talks.done do
-        if not valid(ped) or not yes("ENTITY::DOES_ENTITY_EXIST", "h->b", ped) or clock - t.at > talks.KEEP then
+        if not valid(ped) or not yes("ENTITY::DOES_ENTITY_EXIST", "h->b", ped) then
+            if table.find(witnesses, ped) == nil then -- gone, but still one of those who keep quiet
+                talks.done[ped] = nil
+            end
+        elseif clock - t.at > talks.KEEP then
             talks.done[ped] = nil
         elseif t.flee ~= nil and clock >= t.flee then
             t.flee = nil
@@ -1474,6 +1494,28 @@ local function suspected(player: string, x: number, y: number, z: number): boole
     end
     return blind
 end
+-- Somebody who sees you at the place may report something else you do there.
+local function watched_at(player: string, x: number, y: number, z: number): boolean
+    local okp, partner = call("PLAYER::_GET_PARTNER_PED", "->h")
+    for _, ped in near(x, y, z, settings.sight) do
+        if ped ~= player and not (okp and ped == partner) and sees(ped, player, x, y, z) then
+            return true
+        end
+    end
+    return blind or on_camera(player)
+end
+-- Where the game sends its units, if it says so.
+local function response(player: string): (number?, number, number)
+    local ok, id = call("LAW::_GET_WANTED_INCIDENT_FOR_PED", "h,i32,b->i32", player, 0, false)
+    if not ok or type(id) ~= "number" or id < 0 then
+        return nil, 0, 0
+    end
+    local okp, x, y, z = call("LAW::_GET_WANTED_LAW_INCIDENT_POSITION", "i32,b->v3", id, false)
+    if not okp or type(x) ~= "number" or x == 0 and y == 0 and z == 0 then
+        return nil, 0, 0
+    end
+    return x, y, z
+end
 -- A body on its own is no proof: stars that come from it alone are taken back.
 local function body_only(player: string): boolean
     if scene_cleared >= 10 then
@@ -1485,6 +1527,14 @@ local function body_only(player: string): boolean
     end
     -- Only once an officer has found it: a body nobody knows of brings no stars.
     if search == nil and finder == nil or suspected(player, x, y, z) then
+        return false
+    end
+    -- Units sent somewhere else are about something else. Without a crime to go by the game names the place where
+    -- you are, so there it takes somebody who sees you.
+    local at: any = search or finder
+    local rx, ry, rz = response(player)
+    if rx ~= nil and apart(rx, ry, rz, at.x, at.y, at.z) > SCENE and (apart(rx, ry, rz, x, y, z) > 5 or watched_at(player, x, y, z)) then
+        say(string.format("units sent %.0f m from the body: these stars are for something else", apart(rx, ry, rz, at.x, at.y, at.z)))
         return false
     end
     call("PLAYER::CLEAR_PLAYER_WANTED_LEVEL", "h->", player)
@@ -1584,7 +1634,7 @@ local function scene(player: string)
             end
             finder = { ped = ped, body = body.ped, since = clock, known = table.find(witnesses, ped) ~= nil, x = bx, y = by, z = bz }
             say("an officer found a body")
-            if not yes("ENTITY::IS_ENTITY_A_MISSION_ENTITY", "h->b", ped) then
+            if not yes("ENTITY::IS_ENTITY_A_MISSION_ENTITY", "h->b", ped) and not riding(ped) then
                 call("TASK::TASK_GO_TO_ENTITY", "h,h,i32,f32,f32->", ped, body.ped, 8000, 2.0, 2.0)
             end
             return
@@ -1608,16 +1658,6 @@ local function collect_missing()
         end
     end
 end
--- Somebody who sees you at the place may report something else you do there.
-local function watched_at(player: string, x: number, y: number, z: number): boolean
-    local okp, partner = call("PLAYER::_GET_PARTNER_PED", "->h")
-    for _, ped in near(x, y, z, settings.sight) do
-        if ped ~= player and not (okp and ped == partner) and sees(ped, player, x, y, z) then
-            return true
-        end
-    end
-    return blind or on_camera(player)
-end
 local function fought(player: string, x: number, y: number, z: number): boolean
     for _, ped in near(x, y, z, 60) do
         if ped ~= player and yes("PED::_IS_PED_A_COP", "h->b", ped) and not down(ped) and yes("PED::IS_PED_IN_COMBAT", "h,h->b", ped, player) then
@@ -1625,18 +1665,6 @@ local function fought(player: string, x: number, y: number, z: number): boolean
         end
     end
     return blind
-end
--- Where the game sends its units, if it says so.
-local function response(player: string): (number?, number, number)
-    local ok, id = call("LAW::_GET_WANTED_INCIDENT_FOR_PED", "h,i32,b->i32", player, 0, false)
-    if not ok or type(id) ~= "number" or id < 0 then
-        return nil, 0, 0
-    end
-    local okp, x, y, z = call("LAW::_GET_WANTED_LAW_INCIDENT_POSITION", "i32,b->v3", id, false)
-    if not okp or type(x) ~= "number" or x == 0 and y == 0 and z == 0 then
-        return nil, 0, 0
-    end
-    return x, y, z
 end
 -- nil: the game has not named a place yet.
 local function missed(player: string, level: number): boolean?
@@ -1810,11 +1838,20 @@ end
 
 local function tick(dt: number)
     local step = if dt == dt and dt > 0 then math.min(dt, 0.25) else 0.016
-    if settings.enabled and vise.native.available() and bout.holds(step) then
-        return
+    local on = settings.enabled and vise.native.available()
+    -- While a save loads no script of the game runs, and asking for a list then reaches into nothing.
+    if on then
+        local okt, thread = call("SCRIPT::GET_ID_OF_THIS_THREAD", "->i32")
+        if not okt or type(thread) ~= "number" or thread == 0 then
+            drop_sweep()
+            return
+        end
+        if bout.holds(step) then
+            return
+        end
     end
     clock += step
-    if not settings.enabled or not vise.native.available() then
+    if not on then
         if was_on then
             was_on = false
             reset()
@@ -1827,12 +1864,6 @@ local function tick(dt: number)
         return
     end
     was_on = true
-    -- While a save loads no script of the game runs, and asking for a list then reaches into nothing.
-    local okt, thread = call("SCRIPT::GET_ID_OF_THIS_THREAD", "->i32")
-    if not okt or type(thread) ~= "number" or thread == 0 then
-        drop_sweep()
-        return
-    end
     local ok, ped = call("PLAYER::PLAYER_PED_ID", "->h")
     if not ok or not valid(ped) then
         return
@@ -1869,6 +1900,9 @@ local function tick(dt: number)
         elseif not allowed then
             collect_bodies()
             collect_missing()
+            if quiet_open and not super and clock - quiet_at < WINDOW and #seers == 0 and #witnesses == 0 and next(alarm) == nil and clock - loud_at > LOUD then
+                discard(ped, "quiet attack without a witness, forgotten on getting in")
+            end
             pause()
         end
     end
@@ -2088,4 +2122,4 @@ if type(events) == "table" and type(events.on) == "function" then
     end)
     pcall(events.emit, "ironman:ask", {})
 end
-say("0.5.0 ready")
+say("0.5.1 ready")

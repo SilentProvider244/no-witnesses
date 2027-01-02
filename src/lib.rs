@@ -162,7 +162,7 @@ impl NativeMod for NoWitnesses {
         if let Some(id) = cfg.register_bool(
             "talk",
             "Threaten or bribe witnesses",
-            "Hold a gun on a witness up close, or offer money with the gun away, before they call it in.",
+            "Aim at a witness up close, or walk up without aiming and offer money, before they call it in.",
             true,
             Some(on_talk),
             user,

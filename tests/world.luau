@@ -43,6 +43,8 @@ N["PED::_GET_FIRST_ENTITY_PED_IS_CARRYING"] = function(h) assert(h == W.me) retu
 N["ENTITY::IS_ENTITY_A_VEHICLE"] = function(h) return W.cars[h] ~= nil end
 N["PED::GET_VEHICLE_PED_IS_USING"] = function(h, b) assert(b == false) return W.seat[h] or string.rep("\0", 16) end
 N["VEHICLE::GET_VEHICLE_DOOR_ANGLE_RATIO"] = function(h, d) assert(W.cars[h] and d == 5) return W.cars[h].lid end
+-- As in the game's code: the angle of a door that is not there is 0.
+N["VEHICLE::_DOES_VEHICLE_HAVE_DOOR"] = function(h, d) assert(W.cars[h] and d == 5) return not W.cars[h].bare end
 N["VEHICLE::_IS_VEHICLE_DOOR_BROKEN"] = function(h, d) assert(W.cars[h] and d == 5) return W.cars[h].broken == true end
 N["ENTITY::IS_ENTITY_IN_WATER"] = function(h) assert(W.peds[h]) return W.wet[h] == true end
 N["SHAPETEST::START_EXPENSIVE_SYNCHRONOUS_SHAPE_TEST_LOS_PROBE"] = function(x, y, z, a, b, c, mask, but, o) assert(x and y and z and a and b and c and mask == 256 and W.peds[but] and o == 4) W.rays += 1 return 9 end
